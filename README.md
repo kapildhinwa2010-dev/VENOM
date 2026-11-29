@@ -1,4 +1,4 @@
-# 🐍 THE VENOM-PARASITE — v0.11.0
+# 🐍 THE VENOM-PARASITE — v0.12.0
 
 **A plug-in layer for any AI.** Training-free middleware that gives a model
 memory, a clock, and read-access to its own forward pass — without changing
@@ -225,9 +225,9 @@ venom tools                         # print the MCP schemas
 
 | | |
 |---|---|
-| Test suite | ✅ **371 pass/skip** (core + universal + tools + dials + prune + integrations + tier-1 + batch + Phases A, B, C, 2C, D and E) |
+| Test suite | ✅ **392 pass/skip** (core + universal + tools + dials + prune + integrations + tier-1 + full-surface + batch + Phases A, B, C, 2C, D and E) |
 | **Architecture sweep** | ✅ **22 of 30** models discovered across **18 distinct families** — every failure was an access problem (gated/renamed repo), **zero discovery failures** |
-| **Sibling-repo integration** | ✅ **23 sibling repos** wired as optional adapters; VENOM still runs with none installed. **Tier-1 backends** (fluidtech exact register, TMU clock) wired + tested in `tests/test_tier1_integrations.py` |
+| **Sibling-repo integration** | ✅ **23 sibling repos** wired as optional adapters; VENOM still runs with none installed. **Tier-1 backends** (fluidtech exact register, TMU clock) + **FULL surfaces** (fluidtech 20/20 capabilities, TMU 17/17) wired + tested in `tests/test_tier1_integrations.py` and `tests/test_full_integrations.py` |
 | **Bit-exact attach → detach on real models** | ✅ **GPT-2 124M, Qwen2.5-0.5B-Instruct, SmolLM2-135M-Instruct** — `bit_exact_during=true`, `bit_exact_after_detach=true`, identical logits hash |
 | Architecture discovery | ✅ **no hardcoded paths** — blocks/head/norm found by walking the module graph; `confidence` reported |
 | MCP stdio server | ✅ JSON-RPC 2.0 conformance tested (notification vs request, id preservation, error codes) |
@@ -660,12 +660,14 @@ Full transcript (verbatim), per-question outcomes and the replay are in
 ## Tier-1 sibling integrations: fluidtech + TMU
 
 Two big siblings are wired as **tier-1 backends** — the sibling's exact,
-verifiable core, and nothing else:
+verifiable core — AND as **full-surface capability registries** (v0.12.0):
+EVERY module of BOTH repositories is wired, capability by capability, with
+nothing re-implemented and nothing faked.
 
-| Sibling | Tier 1 (wired) | Tier 2 (NOT wired, on purpose) |
+| Sibling | Tier 1 (exact core) | Full surface (v0.12.0) |
 |---|---|---|
-| **fluidtech** | `FrozenRegister` — append-only, write-once, 20-byte slot table; recall verifies a 64-bit key AND a 4-byte embedding signature and fails loud on mismatch | the sheaf-diffusion fluid state, band filter bank, grafts — research layers, no verified guarantee |
-| **TMU** | `AdvancedInternalClock` — elapsed/step time, token count, budget pressure | the zero-init `TimeManagementUnit` that conditions hidden states on a timestamp — at init it is the identity, so wiring it would add an effect VENOM cannot measure |
+| **fluidtech** | `FrozenRegister` — append-only, write-once, 20-byte slot table; recall verifies a 64-bit key AND a 4-byte embedding signature and fails loud on mismatch | **20 capabilities, all measured OK**: sheaf Laplacian/energy, diffusion spectrum + Chebyshev bands, topology (Betti/Hodge/descriptor), int8 quantization, 3 KV-cache families (sharded round-robin, superfluid, combined base layer), 4 graft branches (numpy/torch/bulletproof/refactored), SheafMemoryAdapter, logit_override + budget_split, Adam, autodiff graph, losses, BPE + char tokenizers, RMSNorm/blocks, TinyTransformer/FluidLayerLM, acceleration probe |
+| **TMU** | `AdvancedInternalClock` — elapsed/step time, token count, budget pressure | **17 capabilities, all measured OK**: cyclic time features, TimeManagementUnit (reported WITH its measured identity-at-init property), temporal fusion, capability heads, pace + advanced pace, traffic (basic + advanced), system monitor, both loop planners, prompt difficulty, anchor scheduler, layer importance, confidence-from-logits, per-layer timer, demo data, CUDA cycle timer (honest `cuda_required` on CPU), plugin/transplant/looped-forward availability |
 
 ```python
 from venom.integrations.tier1 import FluidTier1, TmuClockTier1, register_tier1_tools
@@ -689,6 +691,49 @@ stated, not hidden. Missing siblings degrade to `{"ok": False, ...}`;
 `MemoryStore` stays the default memory and Python's `time` the default
 clock. Tested in `tests/test_tier1_integrations.py` (skips honestly when a
 sibling is absent).
+
+### Full sibling surface (v0.12.0) — EVERY module of BOTH repos
+
+```python
+from venom.integrations.fluidtech_full import (fluidtech_full_report,
+                                               register_full_tools as fluid_tools)
+from venom.integrations.tmu_full import (tmu_full_report,
+                                         register_full_tools as tmu_tools)
+from venom.tools.plugins import PluginRegistry
+
+print(fluidtech_full_report()["ok_count"])   # 20 / 20 (measured)
+print(tmu_full_report()["ok_count"])         # 17 / 17 (measured)
+
+plugins = PluginRegistry()
+fluid_tools(plugins); tmu_tools(plugins)
+# 14 new tools: venom.fluid_sheaf…report, venom.tmu_time_features…report
+```
+
+| Tool | What it runs |
+|---|---|
+| `venom.fluid_sheaf` | fluidtech sheaf: signed Laplacian, balance residual, sheaf energy |
+| `venom.fluid_diffusion` | spectral summary, Chebyshev coefficients, band filter bank, jam time |
+| `venom.fluid_topology` | connected components, Betti numbers, topological descriptor |
+| `venom.fluid_quantize` | int8 round-trip with the measured error report |
+| `venom.fluid_kv` | sharded KV cache + superfluid long-term memory (both bounded) |
+| `venom.fluid_graft` | all four graft branches, each probed and reported honestly |
+| `venom.fluid_report` | the entire 20-capability fluidtech surface |
+| `venom.tmu_time_features` | cyclic calendar features for a timestamp |
+| `venom.tmu_pace` | pace decision: active layers, token budget, temperature, refine passes |
+| `venom.tmu_loop_plan` | both loop planners (basic + advanced) |
+| `venom.tmu_difficulty` | prompt difficulty heuristic (no model needed) |
+| `venom.tmu_traffic` | traffic monitor: request start/end + snapshot |
+| `venom.tmu_system` | system monitor snapshot (CPU returns the sibling's fallback values) |
+| `venom.tmu_report` | the entire 17-capability TMU surface |
+
+Honesty notes, carried from the siblings' own docs: `TimeManagementUnit` is
+the identity at init (the report MEASURES and states this); the CUDA cycle
+timer reports `cuda_required` without a GPU; the bulletproof graft's
+crypto claims are the sibling's own; heavy gpt2 paths (transplant mount,
+looped generation) are availability-probed here and exercised in
+`experiments/e10_full_integrations.py`. Tested in
+`tests/test_full_integrations.py` (20 tests). Artifact:
+[`e10_full_integrations.json`](e10_full_integrations.json).
 
 ## The plan's exit gates — measured
 

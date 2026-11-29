@@ -16,7 +16,7 @@ def _cases() -> List[Tuple[str, Callable[[], Dict[str, Any]]]]:
     from venom.integrations import bench, census, memory, router, sensors, time
     from venom.integrations import trace, verify
 
-    return [
+    cases = [
         ("never_lie", memory.never_lie_run),
         ("factbase", memory.factbase_run),
         ("know_vault", memory.know_vault_run),
@@ -41,6 +41,19 @@ def _cases() -> List[Tuple[str, Callable[[], Dict[str, Any]]]]:
         ("memory_bench", bench.memory_bench_run),
         ("robustness_bench", bench.robustness_bench_run),
     ]
+
+    # the full surfaces: one line item per sibling, "ok" when the report ran
+    def _fluid_full():
+        from venom.integrations.fluidtech_full import fluidtech_full_report
+        return fluidtech_full_report()
+
+    def _tmu_full():
+        from venom.integrations.tmu_full import tmu_full_report
+        return tmu_full_report()
+
+    cases.append(("fluidtech_full", _fluid_full))
+    cases.append(("tmu_full", _tmu_full))
+    return cases
 
 
 def main() -> int:
