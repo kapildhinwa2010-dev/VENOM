@@ -563,6 +563,59 @@ class MemoryStore:
         return {"ok": True, "merged": removed,
                 "n_merged": len(removed), "slots": len(self._data)}
 
+    def compact(self, threshold: float = 0.92) -> dict:
+        """Merge NEAR-duplicate entries (#6): similar key AND similar value.
+
+        `deduplicate` only merges byte-identical values. Compact goes one
+        step further: two entries merge when the char-ngram cosine of their
+        KEYS and of their VALUES both reach `threshold`. The earlier entry
+        survives; the loser's key is returned in `merged`.
+
+        What it is: a conservative near-duplicate merge. Both the key AND
+        the value must agree - a similar key with a different value is a
+        different fact ("tower height" vs "tower age") and is kept.
+
+        What it is NOT: semantic merging. The hashing embedder knows
+        character overlap, not meaning; two paraphrased facts with no shared
+        character n-grams stay separate. Only the KEPT copy's `hits` are
+        preserved; a merged-in copy's hits are reported in `merged`, not
+        silently added.
+        """
+        if not 0.5 <= threshold <= 1.0:
+            return {"ok": False, "error": "threshold_must_be_in_[0.5,1]"}
+        from venom.memory.semantic import HashingEmbedder, _cosine
+        emb = HashingEmbedder()
+        kept: "OrderedDict[str, tuple]" = OrderedDict()
+        removed: List[dict] = []
+        for k, rec in list(self._data.items()):
+            bare = k.split(":", 1)[1] if self.namespace and ":" in k else k
+            kval = emb.embed(bare)
+            vval = emb.embed(rec["value"])
+            if kval is None or vval is None:
+                kept[k] = (kval, vval)
+                continue
+            target = None
+            for kept_key, (kk, kv) in kept.items():
+                if kk is None or kv is None:
+                    continue
+                if _cosine(kval, kk) >= threshold and \
+                        _cosine(vval, kv) >= threshold:
+                    target = kept_key
+                    break
+            if target is None:
+                kept[k] = (kval, vval)
+                continue
+            removed.append({"removed": k, "kept": target,
+                            "value": rec["value"],
+                            "hits_lost": rec.get("hits", 0)})
+            del self._data[k]
+            self._chains.pop(k, None)
+            self._audit("compact", f"{k}->{target}")
+        if removed and self.persist_path:
+            self._persist()
+        return {"ok": True, "merged": removed, "n_merged": len(removed),
+                "threshold": threshold, "slots": len(self._data)}
+
     def validate(self) -> dict:
         """Structural integrity report. Read-only.
 
@@ -852,6 +905,105 @@ class MemoryStore:
         out = self.import_entries(records, on_conflict=on_conflict)
         out["delta"] = True
         return out
+
+    # ------------------------------------------- v0.13.0: replication (#19)
+    def pull_from(self, source: "MemoryStore") -> dict:
+        """One-way snapshot copy: source -> this store (#19).
+
+        Every entry of `source` is exported (digests travelling) and applied
+        here with overwrite-on-conflict. This store's own entries are kept
+        unless the source overwrites them by key.
+
+        What it is: a pulled replication snapshot. Call it again to re-sync.
+
+        What it is NOT: live sync, bi-directional merge, or delete
+        propagation - deletions in the source are NOT mirrored (no
+        tombstones); use a fresh store as the replica if deletions matter.
+        """
+        if source is None or not hasattr(source, "_data"):
+            return {"ok": False, "error": "source_store_required"}
+        records = [source._export_entry(k) for k in source._data]
+        out = self.import_entries(records, on_conflict="overwrite")
+        negs_copied = 0
+        for k, negs in getattr(source, "_negations", {}).items():
+            if k in self._data:
+                self._negations[k] = [dict(n) for n in negs
+                                      if isinstance(n, dict)]
+                negs_copied += 1
+        out["replication"] = True
+        out["negations_copied"] = negs_copied
+        out["source_session"] = source.session_id
+        out["note"] = "one-way snapshot; deletions in the source are not mirrored"
+        return out
+
+    def snapshot_replica(self, path: str) -> dict:
+        """Write the full blob to `path` as a read-replica file (#19).
+
+        The replica carries the same blob-level checksum as a persistence
+        file, so a tampered replica quarantines on load instead of loading.
+        """
+        if not path:
+            return {"ok": False, "error": "path_required"}
+        blob = self._blob()
+        directory = os.path.dirname(os.path.abspath(path)) or "."
+        os.makedirs(directory, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(blob, fh, indent=2, default=str)
+            os.replace(tmp, path)
+        except Exception:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+        return {"ok": True, "path": path, "n_entries": len(self._data),
+                "cursor": self._seq}
+
+    @classmethod
+    def from_replica(cls, path: str, session_id: str = "replica") -> "MemoryStore":
+        """Build a store from a replica file written by `snapshot_replica`.
+
+        The blob checksum is verified exactly like a persistence file: a
+        mismatch QUARANTINES - nothing is loaded, and the report says so.
+        """
+        store = cls(session_id=session_id)
+        if not os.path.exists(path):
+            store.quarantined = True
+            return store
+        try:
+            with open(path, encoding="utf-8") as fh:
+                blob = json.load(fh)
+        except Exception:  # noqa: BLE001 - a broken file must not kill the host
+            store.corruptions += 1
+            store.quarantined = True
+            return store
+        checksum = blob.get("checksum")
+        if checksum is not None:
+            expected = hashlib.sha256(
+                json.dumps(blob.get("memory", []), sort_keys=True,
+                           default=str).encode("utf-8")).hexdigest()
+            if expected != checksum:
+                store.corruptions += 1
+                store.quarantined = True
+                return store
+        for entry in blob.get("memory", []):
+            store.restore(str(entry["key"]), entry["value"],
+                          entry.get("digest"),
+                          tier=entry.get("tier", "hot"), ts=entry.get("ts"),
+                          confidence=entry.get("confidence", 1.0),
+                          source=entry.get("source", "host"),
+                          hits=entry.get("hits", 0),
+                          expires=entry.get("expires"),
+                          seq=entry.get("seq"))
+        for a, b in (blob.get("chains") or {}).items():
+            if a in store._data and b in store._data:
+                store._chains[a] = b
+        for a, negs in (blob.get("negations") or {}).items():
+            if a in store._data and isinstance(negs, list):
+                store._negations[a] = [n for n in negs
+                                       if isinstance(n, dict)
+                                       and n.get("wrong_value")]
+        return store
 
     def _export_entry(self, key: str) -> dict:
         v = self._data[key]
