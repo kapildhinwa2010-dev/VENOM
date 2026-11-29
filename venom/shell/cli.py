@@ -7,6 +7,7 @@
     venom remember "key" "value"     # seed a memory file
     venom recall "key" --memory f   # read it back
     venom batch --model gpt2        # interactive batch: one attach, many queries
+    venom autocomplete --shell zsh  # shell completion script
 
 Everything is zero-dependency except the commands that actually load a model.
 """
@@ -162,6 +163,87 @@ def cmd_tools(args) -> int:
         print(json.dumps({"tools": [t["name"] for t in tools]}, indent=2))
     else:
         print(json.dumps({"tools": tools}, indent=2))
+    return 0
+
+
+_AUTOCOMPLETE_SCRIPTS = {
+    "bash": """# venom bash completion - source this or put it in ~/.bashrc
+_venom_completions() {
+    local cur="${COMP_WORDS[COMP_CWORD]}"
+    local subcommands="serve fingerprint attach proxy remember recall tools probe batch chat census kill install write auto dial dial autocomplete"
+    if [ "$COMP_CWORD" -eq 1 ]; then
+        COMPREPLY=( $(compgen -W "$subcommands" -- "$cur") )
+        return 0
+    fi
+    case "${COMP_WORDS[1]}" in
+        attach|fingerprint|probe|batch|chat|census|kill|auto|dial)
+            COMPREPLY=( $(compgen -W "--model --prompt --dtype --session" -- "$cur") ) ;;
+        proxy)
+            COMPREPLY=( $(compgen -W "--upstream --upstream-model --api-key --host --port --session" -- "$cur") ) ;;
+        remember|recall)
+            COMPREPLY=( $(compgen -W "--memory --persist --session" -- "$cur") ) ;;
+        tools)
+            COMPREPLY=( $(compgen -W "--tier --names" -- "$cur") ) ;;
+        autocomplete)
+            COMPREPLY=( $(compgen -W "--shell" -- "$cur") ) ;;
+    esac
+}
+complete -F _venom_completions venom
+""",
+    "zsh": """#compdef venom
+# venom zsh completion - put in your fpath or source it
+_venom() {
+    local -a subcommands
+    subcommands=(serve fingerprint attach proxy remember recall tools probe batch chat census kill install write auto dial autocomplete)
+    if (( CURRENT == 2 )); then
+        _describe 'command' subcommands
+        return 0
+    fi
+    case "$words[2]" in
+        attach|fingerprint|probe|batch|chat|census|kill|auto|dial)
+            _values 'option' --model --prompt --dtype --session ;;
+        proxy) _values 'option' --upstream --upstream-model --api-key --host --port --session ;;
+        remember|recall) _values 'option' --memory --persist --session ;;
+        tools) _values 'option' --tier --names ;;
+        autocomplete) _values 'option' --shell ;;
+    esac
+}
+compdef _venom venom
+""",
+    "fish": """# venom fish completion - save as ~/.config/fish/completions/venom.fish
+complete -c venom -n '__fish_use_subcommand' -a 'serve fingerprint attach proxy remember recall tools probe batch chat census kill install write auto dial autocomplete'
+for cmd in attach fingerprint probe batch chat census kill auto dial
+    complete -c venom -n "__fish_seen_subcommand_from $cmd" -l model -r
+    complete -c venom -n "__fish_seen_subcommand_from $cmd" -l prompt -r
+    complete -c venom -n "__fish_seen_subcommand_from $cmd" -l dtype -r
+    complete -c venom -n "__fish_seen_subcommand_from $cmd" -l session -r
+end
+complete -c venom -n '__fish_seen_subcommand_from proxy' -l upstream -r
+complete -c venom -n '__fish_seen_subcommand_from proxy' -l upstream-model -r
+complete -c venom -n '__fish_seen_subcommand_from proxy' -l api-key -r
+complete -c venom -n '__fish_seen_subcommand_from proxy' -l host -r
+complete -c venom -n '__fish_seen_subcommand_from proxy' -l port -r
+complete -c venom -n '__fish_seen_subcommand_from remember' -l memory -r
+complete -c venom -n '__fish_seen_subcommand_from remember' -l persist -r
+complete -c venom -n '__fish_seen_subcommand_from recall' -l memory -r
+complete -c venom -n '__fish_seen_subcommand_from recall' -l persist -r
+complete -c venom -n '__fish_seen_subcommand_from tools' -l tier -r
+complete -c venom -n '__fish_seen_subcommand_from tools' -l names
+complete -c venom -n '__fish_seen_subcommand_from autocomplete' -l shell -r
+""",
+}
+
+
+def cmd_autocomplete(args) -> int:
+    """Print a shell completion script (#98). A generated suggestion, not a
+    parser reflection: new subcommands need the script updated."""
+    script = _AUTOCOMPLETE_SCRIPTS.get(args.shell)
+    if script is None:
+        print(json.dumps({"ok": False,
+                          "error": "unknown_shell",
+                          "allowed": sorted(_AUTOCOMPLETE_SCRIPTS)}))
+        return 1
+    print(script)
     return 0
 
 
@@ -624,6 +706,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--drift-threshold", type=float, default=0.0)
     s.add_argument("--dry-run", action="store_true")
     s.set_defaults(func=cmd_auto)
+
+    s = sub.add_parser("autocomplete", help="print a shell completion script (#98)")
+    s.add_argument("--shell", default="bash", choices=["bash", "zsh", "fish"])
+    s.set_defaults(func=cmd_autocomplete)
 
     s = sub.add_parser("dial", help="apply a bounded self-edit and measure the drift")
     s.add_argument("--model", required=True)

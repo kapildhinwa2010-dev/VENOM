@@ -1,0 +1,11 @@
+site_name: VENOM
+site_description: A plug-in middleware layer for any AI - memory, reflex, self-reading, bounded surgery.
+repo_url: https://github.com/kapildhinwa2010-dev/VENOM
+theme:
+  name: mkdocs
+  highlightjs: true
+nav:
+  - Home: index.md
+  - Tool surface: tools.md
+  - Phase history: phases.md
+  - Limitations (read this): limitations.md
