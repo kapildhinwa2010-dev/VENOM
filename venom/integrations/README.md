@@ -1,7 +1,9 @@
 # Sibling integrations
 
 The master plan's TABLE 2 named 20 sibling repositories as the sources for
-the consolidation. This package **calls those repos** instead of
+the consolidation; v0.6.2 added two more from the account (RULE-FORAGER for
+rule mining over factual triples, LLM-EQUATION for BIC-selected, extrapolation-gated
+curve distillation). This package **calls those repos** instead of
 re-implementing them. Every adapter has the same shape:
 
 ```python

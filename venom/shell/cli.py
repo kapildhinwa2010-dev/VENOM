@@ -6,6 +6,7 @@
     venom proxy --upstream URL ...   # put VENOM in front of ANY API model
     venom remember "key" "value"     # seed a memory file
     venom recall "key" --memory f   # read it back
+    venom batch --model gpt2        # interactive batch: one attach, many queries
 
 Everything is zero-dependency except the commands that actually load a model.
 """
@@ -239,6 +240,94 @@ def cmd_chat(args) -> int:
             print(out)
 
 
+def cmd_batch(args) -> int:
+    """Interactive batch: attach once, run many queries, stream one JSON
+    line per query.
+
+    Input lines (from --queries-file or stdin, so a pipe works too):
+
+        remember: key=value   store a fact before the next query
+        forget: key           retract a fact
+        report:               one state report line
+        anything else         a query: recall first, generate on a miss
+
+    Results go to stdout as JSONL; progress and errors go to stderr, so
+    `venom batch ... < queries.txt > results.jsonl` stays clean.
+    """
+    from venom.shell.attach import attach
+
+    model, tok = _load_model(args.model, args.dtype)
+    runtime = VenomRuntime(VenomConfig(session_id=args.session))
+    for fact in args.remember or []:
+        if "=" in fact:
+            k, v = fact.split("=", 1)
+            runtime.remember(k, v)
+
+    if args.queries_file:
+        with open(args.queries_file, encoding="utf-8") as fh:
+            lines = [ln.strip() for ln in fh if ln.strip()]
+    else:
+        lines = [ln.strip() for ln in sys.stdin if ln.strip()]
+    if not lines:
+        print("no queries: pass --queries-file or pipe lines on stdin",
+              file=sys.stderr)
+        return 2
+
+    out_fh = open(args.jsonl, "w", encoding="utf-8") if args.jsonl else None
+    try:
+        with attach(model, tok, runtime=runtime, name_hint=args.model) as host:
+            for i, line in enumerate(lines, 1):
+                record = _batch_one(host, line, args.max_new_tokens)
+                record["n"] = i
+                text = json.dumps(record, default=str)
+                print(text)
+                if out_fh:
+                    out_fh.write(text + "\n")
+                    out_fh.flush()
+                if record.get("action") == "query" and not record.get("ok"):
+                    print(f"[{i}/{len(lines)}] failed: {record.get('error')}",
+                          file=sys.stderr)
+                else:
+                    print(f"[{i}/{len(lines)}] {record.get('action')}",
+                          file=sys.stderr)
+    finally:
+        if out_fh:
+            out_fh.close()
+    return 0
+
+
+def _batch_one(host, line: str, max_new_tokens: int) -> Dict[str, Any]:
+    """Run one batch line against an attached host. Never raises."""
+    try:
+        if line.startswith("remember:"):
+            body = line[len("remember:"):].strip()
+            if "=" not in body:
+                return {"action": "remember", "ok": False,
+                        "error": "expected 'remember: key=value'"}
+            k, v = body.split("=", 1)
+            host.call_tool("venom.remember", {"key": k.strip(), "value": v.strip()})
+            return {"action": "remember", "ok": True, "key": k.strip()}
+        if line.startswith("forget:"):
+            k = line[len("forget:"):].strip()
+            res = host.call_tool("venom.forget", {"key": k})
+            return {"action": "forget", "ok": bool(res.get("ok")), "key": k,
+                    "tool": res}
+        if line.startswith("report:"):
+            return {"action": "report", "ok": True,
+                    "report": host.call_tool("venom.report", {})}
+        recall = host.call_tool("venom.recall", {"query": line})
+        recalled = bool(recall.get("ok")) and recall.get("status") == "verified"
+        generated = None
+        if not recalled:
+            generated = host.generate(line, max_new_tokens=max_new_tokens,
+                                      do_sample=False)
+        return {"action": "query", "ok": True, "query": line,
+                "recalled": recalled, "recall": recall, "generated": generated}
+    except Exception as exc:  # noqa: BLE001 - one bad line must not kill the batch
+        return {"action": "query", "ok": False, "query": line,
+                "error": "{}: {}".format(type(exc).__name__, exc)}
+
+
 def cmd_dial(args) -> int:
     """Apply a bounded self-edit and report the drift."""
     import torch
@@ -466,6 +555,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--session", default="default")
     s.add_argument("--dtype", default="auto")
     s.set_defaults(func=cmd_probe)
+
+    s = sub.add_parser("batch", help="interactive batch: one attach, many queries, JSONL out")
+    s.add_argument("--model", required=True)
+    s.add_argument("--queries-file", default=None,
+                   help="one query per line; stdin when omitted")
+    s.add_argument("--remember", action="append", help="key=value facts to seed")
+    s.add_argument("--jsonl", default=None, help="also write results to this JSONL file")
+    s.add_argument("--max-new-tokens", type=int, default=32)
+    s.add_argument("--session", default="default")
+    s.add_argument("--dtype", default="auto")
+    s.set_defaults(func=cmd_batch)
 
     s = sub.add_parser("chat", help="interactive chat with VENOM attached")
     s.add_argument("--model", required=True)

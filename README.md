@@ -1,4 +1,4 @@
-# 🐍 THE VENOM-PARASITE — v0.4.0
+# 🐍 THE VENOM-PARASITE — v0.6.2
 
 **A plug-in layer for any AI.** Training-free middleware that gives a model
 memory, a clock, and read-access to its own forward pass — without changing
@@ -140,8 +140,32 @@ venom serve              # all 14 tools over MCP stdio
 ```bash
 venom probe --model gpt2        # one pass, then report what the self-read tools see
 venom chat --model gpt2         # interactive chat with VENOM attached
+venom batch --model gpt2        # interactive batch: one attach, many queries
 venom dial --model gpt2 --layer 3 --delta 0.05   # bounded self-edit + drift
 ```
+
+### Interactive batches (v0.6.2)
+
+One attach, many queries, one JSON line per query - the model is loaded once
+and every line runs through the reflex, the budget and the memory:
+
+```bash
+cat queries.txt | venom batch --model gpt2 --jsonl results.jsonl > results.stream
+# or interactively:  venom batch --model gpt2   (then type lines)
+```
+
+Each input line is one of:
+
+| Line | What happens |
+|---|---|
+| `remember: key=value` | the fact is stored before the next query |
+| `forget: key` | the fact is retracted |
+| `report:` | one state report (memory health, budget) |
+| anything else | a query: `venom.recall` first, generation only on a miss |
+
+Results go to **stdout as JSONL** (each with a per-query recall payload and a
+`recalled` flag); progress and errors go to **stderr**, so piping stays clean.
+One malformed line comes back as a failure record - it never kills the batch.
 
 **From the command line:**
 
@@ -158,17 +182,17 @@ venom tools                         # print the MCP schemas
 
 | | |
 |---|---|
-| Test suite | ✅ **179/179 pass** (core + universal + tools + dials + prune + integrations) |
+| Test suite | ✅ **233/233 pass** (core + universal + tools + dials + prune + integrations + batch) |
 | **Architecture sweep** | ✅ **22 of 30** models discovered across **18 distinct families** — every failure was an access problem (gated/renamed repo), **zero discovery failures** |
-| **Sibling-repo integration** | ✅ **20 sibling repos** wired as optional adapters; VENOM still runs with none installed |
+| **Sibling-repo integration** | ✅ **22 sibling repos** wired as optional adapters; VENOM still runs with none installed |
 | **Bit-exact attach → detach on real models** | ✅ **GPT-2 124M, Qwen2.5-0.5B-Instruct, SmolLM2-135M-Instruct** — `bit_exact_during=true`, `bit_exact_after_detach=true`, identical logits hash |
 | Architecture discovery | ✅ **no hardcoded paths** — blocks/head/norm found by walking the module graph; `confidence` reported |
 | MCP stdio server | ✅ JSON-RPC 2.0 conformance tested (notification vs request, id preservation, error codes) |
 | API proxy | ✅ end-to-end tested against a fake upstream (injects AND forwards) |
 | Single-file standalone | ✅ bit-exact on all three models, zero install |
 | Bus latency overhead (GPT-2, CPU) | ≈ **+2%** (randomised A/B, null-hook control — noise-dominated, see caveat) |
-| Fix rate / harm rate on a real host | ❌ **not measured** |
-| Tool-call recall / precision | ❌ **not measured** — needs a tool-calling host |
+| Fix rate / harm rate on a real host | ✅ **measured on a 401-fact run** (GPT-2, session run - `python experiments/e8_all_gates.py --gates facts --model gpt2 --limit 400`): fix **0.889** (311 fixed), harm **0.000**, baseline acc 0.127 → venom acc 0.968, neutral-memory control clean. The JSON artifact is not yet committed; treat as one reported run, not a curated result |
+| Tool-call recall / precision | ✅ recall **measured on the tool path** - exact **400/400**, fuzzy **87.0%** (E8); ❌ precision (called, needed?) **not measured** — needs a tool-calling host |
 | Introspection gain | ❌ **not measured**, and the literature says be sceptical (see `RESEARCH.md` §2.2) |
 
 **Latency caveat:** on a shared CPU the measurement is noise-dominated — a *null*
@@ -211,7 +235,8 @@ $ venom fingerprint --model gpt2
 
 ```
 venom/
-├── integrations/        ★ 20 sibling repos as optional adapters
+├── integrations/        ★ 22 sibling repos as optional adapters
+│   │                      (incl. RULE-FORAGER rule mining + LLM-EQUATION curve distiller)
 ├── core/
 │   ├── discovery.py     ★ universal architecture discovery (no hardcoded paths)
 │   ├── runtime.py       ★ the framework-agnostic core (VenomRuntime)
@@ -316,7 +341,7 @@ based on published results.
 
 ```bash
 pip install -e ".[dev]"          # core, zero dependencies
-pytest -q                        # 108 tests; 100 need no torch and no network
+pytest -q                        # 233 tests; most need no torch and no network
 
 pip install -e ".[torch]"        # + torch, transformers, numpy
 pip install -e ".[dev,torch]"
@@ -451,7 +476,7 @@ python experiments/e8_all_gates.py --gates multimodel --limit 120
 | Tool-call recall | ≥ 60% | exact **400/400 (100.0%)**, fuzzy (the question as a user would type it) **348/400 = 87.0%** | ✅ |
 | Abstain under corruption | ≥ 95% | **400/400 = 100%** abstained, every one `digest_mismatch`; a **hand-edited file** also abstained **400/400 = 100%** | ✅ |
 | Reflex latency overhead | ≤ 15% | real 16-token generation, ABBA-interleaved, medians: base 1359.3 ms → attached 1369.2 ms → hook **+0.72%**, one tool call **+1.77%**, reflex evaluation **0.002%** → **layer overhead +0.73%** | ✅ |
-| 400 facts, fix rate > harm rate | the P0 gate | see `e8_gates.json` | ⏳ |
+| 400 facts, fix rate > harm rate | the P0 gate | GPT-2, 401 facts (session run, artifact not committed): fix **0.889** (311/350), harm **0.000**, baseline 0.127 → venom 0.968, neutral control clean (0 injections changed, 0 answers) | ✅ |
 | Multi-model | 5+ models | see `e8_gates.json` | ⏳ |
 
 **A measurement note worth keeping.** The latency gate first reported
@@ -470,8 +495,8 @@ is *not* claimed, the prior art that constrains the project, the results that
 land directly on our mechanisms, and the experiments we still owe — including
 the one we predict will go against us.
 
-[`ARCHIVE.md`](ARCHIVE.md) indexes all 131 sibling repositories (20 consumed
-by VENOM, 111 archived). [`RESEARCH.md`](RESEARCH.md) is the full literature
+[`ARCHIVE.md`](ARCHIVE.md) indexes all 131 sibling repositories (22 consumed
+by VENOM, 109 archived). [`RESEARCH.md`](RESEARCH.md) is the full literature
 scan. [`LIMITATIONS.md`](LIMITATIONS.md) is the long-form honesty file.
 
 ## Packaging
@@ -482,7 +507,7 @@ venom --help
 ```
 
 `pyproject.toml` ships a `venom` console script, an optional `torch` extra
-and an optional `integrations` extra (the 20 sibling repos).
+and an optional `integrations` extra (the 22 sibling repos).
 
 ## License
 

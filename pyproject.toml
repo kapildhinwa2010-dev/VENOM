@@ -1,6 +1,6 @@
 [project]
 name = "venomlayer"
-version = "0.6.0"
+version = "0.6.2"
 description = "Training-free middleware that gives an LLM tool access to its own internals"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -53,6 +53,8 @@ integrations = [
   "geometry-scan @ git+https://github.com/kapildhinwa2010-dev/GEOMETRY-SCAN.git",
   "noise-storm @ git+https://github.com/kapildhinwa2010-dev/NOISE-STORM.git",
   "tmu @ git+https://github.com/kapildhinwa2010-dev/TMU.git",
+  "rule-forager @ git+https://github.com/kapildhinwa2010-dev/RULE-FORAGER.git",
+  "llm-equation @ git+https://github.com/kapildhinwa2010-dev/LLM-EQUATION.git",
 ]
 
 [build-system]

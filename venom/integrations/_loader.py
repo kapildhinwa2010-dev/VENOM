@@ -6,7 +6,6 @@ Two strategies are tried, in order:
      `pip install "venomlayer[integrations]"`);
   2. **source**    - load the sibling's own file straight out of a local
      checkout (`VENOM_SIBLINGS_DIR`, default `/workspace/siblings`).
-
 Strategy 2 exists because four of the sibling repos currently build an
 **empty wheel**: their flat-layout package discovery is hijacked by a stray
 `ci_logs/` directory, so `pip install` succeeds but ships no module
@@ -136,6 +135,18 @@ SIBLINGS: Dict[str, Sibling] = {
         "complexityrouter.py",
         note="scale-invariant complexity routing to experts",
     ),
+    "rule_forager": Sibling(
+        "RULE-FORAGER", "rule_forager", "rule_forager", "flat",
+        "rule_forager.py",
+        note="mines inverse-relation and shared-filler rules from factual"
+             " triples, scored by an MDL-style description-length saving",
+    ),
+    "llm_equation": Sibling(
+        "LLM-EQUATION", "llm_equation", "llm_equation", "flat",
+        "llm_equation.py",
+        note="fits a measured curve to closed-form families, selects by BIC,"
+             " and gates the verdict on a held-out extrapolation half",
+    ),
 }
 
 #: Sibling repositories that the project brief mentions but that are not
@@ -168,6 +179,13 @@ def _load_source(sib: Sibling):
         path = os.path.join(root, sib.file)
         if not os.path.isfile(path):
             return None
+        # Some flat siblings import a second module that lives next to the
+        # file (llm_equation -> known_laws). The checkout root is put on the
+        # path for the duration of the exec so those imports resolve, and is
+        # taken off again afterwards.
+        added = root not in sys.path
+        if added:
+            sys.path.insert(0, root)
         try:
             spec = importlib.util.spec_from_file_location(sib.module, path)
             if spec is None or spec.loader is None:
@@ -179,6 +197,12 @@ def _load_source(sib: Sibling):
         except Exception:  # noqa: BLE001
             sys.modules.pop(sib.module, None)
             return None
+        finally:
+            if added:
+                try:
+                    sys.path.remove(root)
+                except ValueError:
+                    pass
 
     src = os.path.join(root, "src")
     if not os.path.isdir(src):
