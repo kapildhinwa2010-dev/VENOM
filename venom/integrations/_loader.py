@@ -38,6 +38,8 @@ class Sibling:
     kind:
         "pkg"  - src-layout; the package lives in ``<repo>/src/<package>/``
         "flat" - a single module file at the repository root
+        "root" - a plain package directory at the repository root
+                 (``<repo>/<package>/__init__.py``)
     """
 
     repo: str
@@ -147,6 +149,12 @@ SIBLINGS: Dict[str, Sibling] = {
         note="fits a measured curve to closed-form families, selects by BIC,"
              " and gates the verdict on a held-out extrapolation half",
     ),
+    "dense_tap": Sibling(
+        "DenseTap", "dense_tap", "dense_tap", "root",
+        note="dense cross-layer wiring: L(L+1)/2-1 learned scalars replace the"
+             " sequential chain (+2.72 pts measured at 20K params, not"
+             " validated on language)",
+    ),
 }
 
 #: Sibling repositories that the project brief mentions but that are not
@@ -206,6 +214,21 @@ def _load_source(sib: Sibling):
 
     src = os.path.join(root, "src")
     if not os.path.isdir(src):
+        # kind == "root": a plain package directory at the checkout root.
+        if os.path.isdir(os.path.join(root, sib.module)):
+            added = root not in sys.path
+            if added:
+                sys.path.insert(0, root)
+            try:
+                return importlib.import_module(sib.module)
+            except Exception:  # noqa: BLE001
+                return None
+            finally:
+                if added:
+                    try:
+                        sys.path.remove(root)
+                    except ValueError:
+                        pass
         return None
     added = src not in sys.path
     if added:

@@ -39,6 +39,18 @@ P0_TOOLS = [
            "persistent": {"type": "boolean", "default": False}}, ["key", "value"]),
     _tool("venom.time_now",
           "Current UTC time (host models have no clock).", {}),
+    _tool("venom.search",
+          "Token-overlap search over the memory keys, for when the exact key "
+          "is unknown. Word overlap, NOT embeddings - every result carries "
+          "its score so the caller judges the cut.",
+          {"query": {"type": "string"},
+           "threshold": {"type": "number", "default": 0.5},
+           "limit": {"type": "integer", "default": 5}},
+          ["query"]),
+    _tool("venom.health",
+          "Full diagnostics: memory health, call budget, persistence status, "
+          "which sensors are live, and which optional dependencies exist. "
+          "Read-only.", {}),
 ]
 
 # --- Tier 1: self-read tools (need access to the host's internals) --------

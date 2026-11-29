@@ -25,7 +25,7 @@ EXPECTED_SIBLINGS = [
     "dead_cell", "twin_tower", "skip_run", "powerlaw_probe",
     "bus_trace", "trace_path", "geometry_scan", "drift_point",
     "noise_storm", "tmu", "complexityrouter",
-    "rule_forager", "llm_equation",
+    "rule_forager", "llm_equation", "dense_tap",
 ]
 
 # The sibling repo name -> the integration key it is known by.

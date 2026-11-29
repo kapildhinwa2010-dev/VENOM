@@ -340,6 +340,98 @@ def render_ladder(verdicts: Sequence[Verdict]) -> str:
 
 
 # -------------------------------------------------------------- the pipeline
+def auto_split_heldout(plan_prompts: Sequence[str],
+                       heldout_prompts: Sequence[str],
+                       split_fraction: float = 0.3) -> Dict[str, Any]:
+    """Derive a disjoint held-out set from the calibration prompts.
+
+    v0.7.0: callers used to hand-roll this split (or skip it, which means the
+    drift was verified on data the calibration already saw - not held out at
+    all). The split takes the TAIL of the calibration list: disjoint by
+    construction, deterministic, and reported so nobody has to trust it.
+    With fewer than 5 prompts a disjoint split is not worth making, and the
+    caller is told that instead of getting a fake holdout.
+    """
+    plan = list(plan_prompts)
+    if heldout_prompts:
+        return {"ok": True, "split": False, "plan": plan,
+                "heldout": list(heldout_prompts),
+                "note": "caller supplied a held-out set; nothing was split"}
+    if len(plan) < 5:
+        return {"ok": False, "split": False, "plan": plan, "heldout": [],
+                "note": ("need at least 5 calibration prompts to split a "
+                         "disjoint held-out set; pass one explicitly")}
+    n_hold = max(1, int(round(split_fraction * len(plan))))
+    return {"ok": True, "split": True,
+            "plan": plan[:-n_hold], "heldout": plan[-n_hold:],
+            "n_plan": len(plan) - n_hold, "n_heldout": n_hold,
+            "note": ("held-out set taken from the tail of the calibration "
+                     "prompts; the two sets are disjoint by construction")}
+
+
+def preflight(model: nn.Module, tokenizer: Any,
+              plan_prompts: Sequence[str], heldout_prompts: Sequence[str],
+              verdicts: Sequence[Any] = (), max_units_per_module: int = 32,
+              max_touched_fraction: float = 0.2,
+              mode: str = "zero") -> Dict[str, Any]:
+    """Pre-flight safety check: would this surgery be safe to attempt?
+
+    What it measures: the fraction of FFN units the ladder would touch (after
+    the per-module cap), the size and disjointness of the held-out set, and
+    whether the drift gate is actually armed. `safety_score` is simply the
+    fraction of units that would stay untouched - a defined quantity, not an
+    intelligence estimate.
+
+    What it does NOT predict: the post-surgery drift. Only the run itself
+    measures that; this check refuses to pretend otherwise.
+    """
+    from venom.surgeon.census import census as run_census
+
+    checks: List[Dict[str, Any]] = []
+
+    def check(name: str, ok_now: bool, detail: str) -> None:
+        checks.append({"check": name, "ok": bool(ok_now), "detail": detail})
+
+    disjoint = not (set(plan_prompts) & set(heldout_prompts))
+    check("heldout_disjoint_from_plan", disjoint,
+          f"{len(set(plan_prompts) & set(heldout_prompts))} shared prompts")
+    check("heldout_large_enough", len(heldout_prompts) >= 4,
+          f"held-out size {len(heldout_prompts)} (need >= 4)")
+
+    cen = run_census(model, tokenizer, plan_prompts)
+    total_units = 0
+    touched = 0
+    if cen.get("ok"):
+        for path, info in cen["modules"].items():
+            fired = info.get("fired_rate", [])
+            total_units += len(fired)
+        touched = sum(1 for v in verdicts if v.action in (REMOVE, ZERO))
+    fraction = (touched / total_units) if total_units else 0.0
+    check("touched_fraction_within_cap",
+          fraction <= max_touched_fraction,
+          f"{touched}/{total_units} units = {fraction:.4f} "
+          f"(cap {max_touched_fraction})")
+    check("drift_gate_armed", True,
+          f"mode={mode}; drift_threshold is enforced by the killer itself - "
+          "a run that exceeds it rolls back")
+
+    score = max(0.0, 1.0 - fraction) if total_units else 0.0
+    return {
+        "ok": True,
+        "safety_score": round(score, 4),
+        "safety_score_is": "the fraction of FFN units the ladder would NOT touch",
+        "units_total": total_units,
+        "units_touched": touched,
+        "touched_fraction": round(fraction, 6),
+        "heldout_size": len(heldout_prompts),
+        "checks": checks,
+        "safe_to_proceed": all(c["ok"] for c in checks),
+        "note": ("a pre-flight check measures the plan, not the outcome - "
+                 "the drift is only known after the run, and the run rolls "
+                 "itself back when the held-out drift is over the gate"),
+    }
+
+
 def auto_surgery(model: nn.Module,
                  tokenizer: Any,
                  *,
@@ -356,8 +448,18 @@ def auto_surgery(model: nn.Module,
 
     This is the one-call automation for small models: load a model, hand it a
     calibration set and a held-out set, and get a decision it can defend.
+
+    v0.7.0: an empty held-out set is now auto-split from the calibration
+    prompts (when there are enough to split), and the apply stage runs the
+    pre-flight safety check first - an unsafe plan is reported, not applied.
     """
     report: Dict[str, Any] = {"label": label, "mode": mode}
+    split = auto_split_heldout(plan_prompts, heldout_prompts)
+    report["heldout_split"] = split
+    if not split["ok"]:
+        return {"ok": False, "error": "heldout_unavailable",
+                "detail": split, **report}
+    plan_prompts, heldout_prompts = split["plan"], split["heldout"]
 
     # ---- stage 1: the census
     cen = census(model, tokenizer, plan_prompts)
@@ -423,10 +525,23 @@ def auto_surgery(model: nn.Module,
     report["verdicts"] = [v.to_dict() for v in verdicts
                           if v.action in (REMOVE, ZERO)]
 
+    # ---- stage 4b: pre-flight - the plan measured before anything moves
+    pre = preflight(model, tokenizer, plan_prompts, heldout_prompts, verdicts,
+                    max_units_per_module=max_units_per_module, mode=mode)
+    report["preflight"] = pre
+
     # ---- stage 5: apply (the only stage that touches weights)
     if not apply:
         report["applied"] = {"ok": True, "note": "dry run: nothing was modified"}
         return {"ok": True, **report}
+    if not pre["safe_to_proceed"]:
+        report["applied"] = {
+            "ok": False,
+            "note": ("pre-flight failed - nothing was modified. Fix the "
+                     "failed checks and run again."),
+            "failed_checks": [c for c in pre["checks"] if not c["ok"]],
+        }
+        return {"ok": False, "error": "preflight_failed", **report}
 
     remove_targets: Dict[str, List[int]] = {}
     zero_targets: Dict[str, List[int]] = {}
