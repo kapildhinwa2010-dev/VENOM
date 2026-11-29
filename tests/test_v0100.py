@@ -254,3 +254,55 @@ def test_neutral_control_stays_silent_under_semantic_trigger():
     inj = Injector(s)
     fired = sum(1 for f in fs if inj.maybe_inject(f["q"])["changed"])
     assert fired == 0
+
+
+def test_recall_tool_semantic_fallback_and_exact_precedence():
+    from venom.tools.handlers import ToolHandlers
+    s = MemoryStore()
+    s.remember("language of brazil", "portuguese")
+    h = ToolHandlers(s)
+
+    exact = h.call("venom.recall", {"query": "language of brazil"})
+    assert exact["ok"] is True and exact["reason"] == "exact"
+
+    para = h.call("venom.recall", {"query": "the main language spoken in brazil"})
+    assert para["ok"] is True
+    assert para["reason"] == "semantic_fallback"
+    assert para["matched_key"] == "language of brazil"
+    assert para["value"] == "portuguese"
+
+    miss = h.call("venom.recall", {"query": "how many bones in the human body"})
+    assert miss["ok"] is False
+
+    empty = h.call("venom.recall", {"query": "  "})
+    assert empty["ok"] is False
+
+    s.corrupt_for_test("language of brazil", "TAMPERED")
+    other = h.call("venom.recall", {"query": "something else entirely"})
+    assert other["ok"] is False
+
+
+def test_batch_one_sets_recalled_on_hit():
+    # venom.shell.cli transitively imports torch (cli -> attach -> discovery)
+    pytest.importorskip("torch")
+    from venom.shell.cli import _batch_one
+    from venom.tools.handlers import ToolHandlers
+    s = MemoryStore()
+    s.remember("language of brazil", "portuguese")
+    h = ToolHandlers(s)
+
+    class Host:
+        def call_tool(self, name, args):
+            return h.call(name, args)
+
+        def generate(self, text, **kw):
+            return "GENERATED"
+
+    rec = _batch_one(Host(), "the main language spoken in brazil", 8)
+    assert rec["recalled"] is True
+    assert rec["generated"] is None
+    assert rec["recall"]["matched_key"] == "language of brazil"
+
+    rec2 = _batch_one(Host(), "how many bones in the adult human body", 8)
+    assert rec2["recalled"] is False
+    assert rec2["generated"] == "GENERATED"

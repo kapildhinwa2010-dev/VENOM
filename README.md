@@ -158,7 +158,7 @@ venom batch --model gpt2        # interactive batch: one attach, many queries
 venom dial --model gpt2 --layer 3 --delta 0.05   # bounded self-edit + drift
 ```
 
-### Interactive batches (v0.6.2)
+### Interactive batches (v0.6.2, extended in v0.11.0)
 
 One attach, many queries, one JSON line per query - the model is loaded once
 and every line runs through the reflex, the budget and the memory:
@@ -167,6 +167,10 @@ and every line runs through the reflex, the budget and the memory:
 cat queries.txt | venom batch --model gpt2 --jsonl results.jsonl > results.stream
 # or interactively:  venom batch --model gpt2   (then type lines)
 ```
+
+Flags: `--queries-file FILE` (stdin when omitted), `--remember key=value`
+(repeatable, seeds facts before the run), `--jsonl FILE` (also write results
+to a file), `--session NAME`, `--dtype`, `--max-new-tokens` (default 32).
 
 Each input line is one of:
 
@@ -180,6 +184,31 @@ Each input line is one of:
 Results go to **stdout as JSONL** (each with a per-query recall payload and a
 `recalled` flag); progress and errors go to **stderr**, so piping stays clean.
 One malformed line comes back as a failure record - it never kills the batch.
+
+**v0.11.0:** a query that misses the exact key now falls back to the same
+semantic key match the injection path uses ("the main language spoken in
+brazil" recalls `language of brazil`, labelled `reason: semantic_fallback`
+with the match `score`), and the `recalled` flag now tells the truth - it was
+hardwired against a status value the recall tool never returns, so batch
+queries always generated even after a successful recall.
+
+A real run (`gpt2`, 16 tokens):
+
+```json
+{"n": 1, "action": "remember", "ok": true, "key": "language of brazil"}
+{"n": 2, "action": "query", "ok": true, "query": "the main language spoken in brazil",
+ "recalled": true,
+ "recall": {"status": "hit", "reason": "semantic_fallback",
+            "matched_key": "language of brazil", "score": 0.6251,
+            "value": "portuguese"},
+ "generated": null}
+{"n": 3, "action": "query", "ok": true, "query": "what is the capital of france",
+ "recalled": false, "generated": "?\"\n\n\"I don't know,\" said the man"}
+```
+
+A recalled query returns the stored fact and skips generation entirely; a
+miss falls through to the host model, which then answers (or does not) with
+its own weights.
 
 **From the command line:**
 
@@ -196,7 +225,7 @@ venom tools                         # print the MCP schemas
 
 | | |
 |---|---|
-| Test suite | ✅ **354 pass/skip** (core + universal + tools + dials + prune + integrations + batch + Phases A, B, C, 2C and D) |
+| Test suite | ✅ **361 pass/skip** (core + universal + tools + dials + prune + integrations + batch + Phases A, B, C, 2C, D and E) |
 | **Architecture sweep** | ✅ **22 of 30** models discovered across **18 distinct families** — every failure was an access problem (gated/renamed repo), **zero discovery failures** |
 | **Sibling-repo integration** | ✅ **23 sibling repos** wired as optional adapters; VENOM still runs with none installed |
 | **Bit-exact attach → detach on real models** | ✅ **GPT-2 124M, Qwen2.5-0.5B-Instruct, SmolLM2-135M-Instruct** — `bit_exact_during=true`, `bit_exact_after_detach=true`, identical logits hash |
@@ -205,7 +234,7 @@ venom tools                         # print the MCP schemas
 | API proxy | ✅ end-to-end tested against a fake upstream (injects AND forwards) |
 | Single-file standalone | ✅ bit-exact on all three models, zero install |
 | Bus latency overhead (GPT-2, CPU) | ≈ **+2%** (randomised A/B, null-hook control — noise-dominated, see caveat) |
-| Fix rate / harm rate on a real host | ✅ **measured on a 401-fact run** (GPT-2, session run - `python experiments/e8_all_gates.py --gates facts --model gpt2 --limit 400`): fix **0.889** (311 fixed), harm **0.000**, baseline acc 0.127 → venom acc 0.968, neutral-memory control clean. The JSON artifact is not yet committed; treat as one reported run, not a curated result |
+| Fix rate / harm rate on a real host | ✅ **measured, artifact committed** (`e8_gates.json`, runner `experiments/e8_all_gates.py`): GPT-2, 400 facts, fix **0.3125** > harm **0.2812** → P0 gate **PASS**, baseline 0.240 → venom 0.430, neutral-memory control clean (0 injections, 0 changes). Earlier runs at a 12-token budget measured fix 0.263 / harm 0.446 (FAIL) — an unfinished answer counts as harm, so the budget was raised to 32 and **both** runs are kept in the artifact |
 | Tool-call recall / precision | ✅ recall on the tool path — exact **619/620 (99.8%)**, fuzzy (the question as a user would type it) **538/620 = 86.8%**; precision **95.7%** of hit-recalls returned the right fact (E8, 620 facts) |
 | Introspection gain | ❌ **not measured**, and the literature says be sceptical (see `RESEARCH.md` §2.2) |
 
@@ -603,6 +632,30 @@ What none of this proves: the fix rate is still largely the host COPYING the
 injected context, the semantic embedder knows morphology rather than meaning,
 and the multi-model picture (smaller models) is unchanged or worse — see the
 gate table.
+
+## Real-time learning loop — a manual run, replayed
+
+A manual interactive session (owner-run, GPT-2 + VENOM) asked 10 mundane
+questions in 10 rounds; after every WRONG answer the fact was learned into
+memory in real time (`learned_in_realtime`) — no weights changed, the fact
+just became a memory-bank entry that the reflex injects next round:
+
+| Run | Round 1 | Round 2+ (stable) | Fixed in one round | Never fixed |
+|---|---|---|---|---|
+| Manual session (transcript in `e9_realtime_learning.json`) | **20%** (2/10) | **70%** (7/10), 9 rounds, **zero regressions** | 5+7→12, sky→blue, Japan→Tokyo, √64→8, water→H2O | Romeo & Juliet, boiling point, 10×10 |
+| Replay (`experiments/e9_realtime_loop.py --model gpt2 --rounds 10`) | **30%** (3/10) | **60%** (6/10), stable | sky→blue, √64→8, water→H2O | 5+7, Romeo & Juliet, boiling point, 10×10 |
+
+Both runs show the same shape: one round of real-time learning, then a
+stable plateau, and **not one correct answer ever flipped back to wrong**.
+
+What this does NOT show: correctness is substring matching, the manual run
+had no neutral-memory control, and the never-fixed questions are the loop's
+real limit — the fact was learned every round, but the host kept ignoring
+the injected context for them. Learning into memory is only as good as the
+host's willingness to read what is injected.
+
+Full transcript (verbatim), per-question outcomes and the replay are in
+[`e9_realtime_learning.json`](e9_realtime_learning.json).
 
 ## The plan's exit gates — measured
 
