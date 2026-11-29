@@ -34,7 +34,6 @@ def siblings_dir(tmp_path, monkeypatch):
     )
     (root / "LLM-EQUATION" / "llm_equation.py").write_text(
         "from known_laws import print_law_cards\n"
-        "import numpy as np\n"
         "def equation_card(name, x, y, holdout=0.8):\n"
         "    return {'curve': name, 'n_points': len(x),\n"
         "            'verdict': 'equation', 'best': {'family': 'linear',\n"
@@ -147,6 +146,7 @@ def test_equation_run_rejects_mismatched_lengths(siblings_dir):
 # ------------------------------------------------------------- batch CLI
 
 def test_batch_parser_and_batch_one_unit():
+    pytest.importorskip("torch")  # venom.shell.cli pulls in core.runtime -> discovery
     from venom.shell import cli
 
     args = cli.build_parser().parse_args(
@@ -157,6 +157,7 @@ def test_batch_parser_and_batch_one_unit():
 def test_batch_one_never_raises_on_bad_lines():
     """One malformed line must come back as a failure record, not kill the
     batch."""
+    pytest.importorskip("torch")  # venom.shell.cli pulls in core.runtime -> discovery
     from venom.shell import cli
 
     class Host:
