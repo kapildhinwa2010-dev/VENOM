@@ -398,7 +398,11 @@ def _batch_one(host, line: str, max_new_tokens: int) -> Dict[str, Any]:
             return {"action": "report", "ok": True,
                     "report": host.call_tool("venom.report", {})}
         recall = host.call_tool("venom.recall", {"query": line})
-        recalled = bool(recall.get("ok")) and recall.get("status") == "verified"
+        # v0.11.0: the flag must match what venom.recall actually returns.
+        # It returned `status: "hit"`; this checked for "verified", so
+        # `recalled` was always false and every query generated even after a
+        # successful recall.
+        recalled = bool(recall.get("ok")) and recall.get("status") == "hit"
         generated = None
         if not recalled:
             generated = host.generate(line, max_new_tokens=max_new_tokens,

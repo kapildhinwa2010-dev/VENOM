@@ -85,6 +85,7 @@ class ToolHandlers:
         self.verifier = verifier
         self.model = model
         self.write = write
+        self._semantic = None
 
     # -------------------------------------------------------------- dispatch
     def call(self, name: str, args: Dict[str, Any]) -> dict:
@@ -134,8 +135,31 @@ class ToolHandlers:
 
     # ----------------------------------------------------------- memory tools
     def _t_recall(self, args):
-        r = self.store.recall(args.get("query", ""))
-        return {"ok": r.status == "hit", **r.as_dict()}
+        query = args.get("query", "")
+        r = self.store.recall(query)
+        if r.status == "hit":
+            return {"ok": True, **r.as_dict()}
+        # v0.11.0: the injection path falls back to a semantic key match on
+        # a paraphrase miss ("main language spoken in brazil" -> "language
+        # of brazil"); the recall tool now does the same, so both paths
+        # agree. The fallback calls store.recall on the matched key, so the
+        # digest, TTL and tier logic all still apply to the result.
+        if not str(query).strip():
+            return {"ok": False, **r.as_dict()}
+        if self._semantic is None:
+            from venom.memory.semantic import HashingEmbedder, SemanticMemory
+            self._semantic = SemanticMemory(self.store,
+                                            embedder=HashingEmbedder())
+        best = self._semantic.best_key(query, threshold=0.55)
+        if best.get("found"):
+            fb = self.store.recall(best["key"])
+            if fb.status == "hit":
+                out = {"ok": True, **fb.as_dict()}
+                out["reason"] = "semantic_fallback"
+                out["matched_key"] = best["key"]
+                out["score"] = best.get("score")
+                return out
+        return {"ok": False, **r.as_dict()}
 
     def _t_remember(self, args):
         out = self.store.remember(args.get("key", ""), args.get("value", ""))
