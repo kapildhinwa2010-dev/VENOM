@@ -1,6 +1,6 @@
 # The tool surface
 
-Twenty-eight MCP tools across two tiers. Tier 1 works with any open-weight
+Twenty-nine MCP tools across two tiers. Tier 1 works with any open-weight
 host; Tier 2 is what an API-only host gets. Print them:
 
 ```bash
@@ -28,6 +28,7 @@ venom tools --names
 | `venom.export()` / `venom.import` | 1+2 | Bulk dump / validated restore (digests travel). |
 | `venom.config()` | 1 | Configuration, read-only. |
 | `venom.stats()` / `venom.logs()` | 1 | Usage counters / intervention history. |
+| `venom.chain(steps)` | 1 | Multi-step workflow runner; `{step}` substitution; every step pays its own budget and obeys caps/read-only. |
 
 The full annotated table with every v0.7+ addition lives in the
 [README](https://github.com/kapildhinwa2010-dev/VENOM#the-tool-surface-v030).

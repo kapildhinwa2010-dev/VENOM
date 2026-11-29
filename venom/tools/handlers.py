@@ -120,7 +120,10 @@ class ToolHandlers:
                         "cap": self.tool_caps[name], "used": used}
             self._tool_uses[name] = used + 1
 
-        if not self.budget.take():
+        # v0.13.0: venom.chain itself takes NO budget slot - every step it
+        # runs re-enters this dispatch and pays individually, so a chain of
+        # N tool calls costs exactly N units, same as N direct calls.
+        if name != "venom.chain" and not self.budget.take():
             return {"ok": False, "error": "budget_exhausted",
                     "budget": self.budget.state()}
 
@@ -178,6 +181,13 @@ class ToolHandlers:
     def _t_time_now(self, args):
         return {"ok": True, "utc": datetime.now(timezone.utc).isoformat(),
                 "note": "host has no clock; VENOM supplies the time"}
+
+    def _t_chain(self, args):
+        """Multi-step workflow runner (#89). Each step re-enters `call`, so
+        every governance rule applies per step, including to the chain's own
+        budget consumption."""
+        from venom.tools.chain import run_chain
+        return run_chain(args.get("steps"), self)
 
     def _t_forget(self, args):
         """The memory is not append-only - facts can be retracted."""

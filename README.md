@@ -1,4 +1,4 @@
-# 🐍 THE VENOM-PARASITE — v0.12.0
+# 🐍 THE VENOM-PARASITE — v0.13.0
 
 **A plug-in layer for any AI.** Training-free middleware that gives a model
 memory, a clock, and read-access to its own forward pass — without changing
@@ -225,7 +225,7 @@ venom tools                         # print the MCP schemas
 
 | | |
 |---|---|
-| Test suite | ✅ **392 pass/skip** (core + universal + tools + dials + prune + integrations + tier-1 + full-surface + batch + Phases A, B, C, 2C, D and E) |
+| Test suite | ✅ **409 pass + 1 skip** (core + universal + tools + dials + prune + integrations + tier-1 + full-surface + batch + Phases A, B, C, 2C, D, E and G) |
 | **Architecture sweep** | ✅ **22 of 30** models discovered across **18 distinct families** — every failure was an access problem (gated/renamed repo), **zero discovery failures** |
 | **Sibling-repo integration** | ✅ **23 sibling repos** wired as optional adapters; VENOM still runs with none installed. **Tier-1 backends** (fluidtech exact register, TMU clock) + **FULL surfaces** (fluidtech 20/20 capabilities, TMU 17/17) wired + tested in `tests/test_tier1_integrations.py` and `tests/test_full_integrations.py` |
 | **Bit-exact attach → detach on real models** | ✅ **GPT-2 124M, Qwen2.5-0.5B-Instruct, SmolLM2-135M-Instruct** — `bit_exact_during=true`, `bit_exact_after_detach=true`, identical logits hash |
@@ -596,7 +596,7 @@ effect - zero gates, zero B matrices, alpha=0 hooks.
 | **Activation steering** | `venom.core.steering` - `SteeringVector.build` (mean positive minus mean negative hidden state, ActAdd recipe) + `Steerer.attach` forward hooks, `alpha=0` is a bit-exact no-op, `detach()` restores base logits exactly (verified). `max_norm` caps runaway vectors. | Building/attaching a vector is a mechanism, not a benefit claim. Wrong layer indices raise. |
 | **Hebbian fast weights (TTT)** | `venom.learning.fastweights.FastWeightMemory` - a session-scope matrix OUTSIDE the model, `W <- decay*W + lr*outer(v,k)` per interaction, `apply(x) = x + W@x` bounded by a row-norm cap, `reset()` at session end. | Zero matrix applies exactly nothing. Whether the nudges help is the caller's measurement. |
 | **Sleep-time LoRA consolidation** | `venom.learning.lora.consolidate(...)` - trains rank-decomposed adapters on the day's remembered examples (real autograd, adapter params only, rank<=16) and ACCEPTS them only when held-out logit drift <= `drift_threshold`. Fail -> adapters zeroed AND detached; base restored bit-exactly (verified). | The drift gate is a guard rail against forgetting, not a quality metric. Passing means "old logits barely moved", not "new knowledge is correct". |
-| **Mistake-driven reflex** | `store.negate(key, wrong_value)` + `venom.negate` tool (28 tools now). Recall reports negatives; the injector renders them as `[WRONG, do not say: ...]`; `venom.verify` flags a repeated mistake as `contradicted` with `repeated_mistake`. Negations persist with the memory. | Negations are caller-asserted, not measured truth. The verbatim-match limitation of verify applies to them too. |
+| **Mistake-driven reflex** | `store.negate(key, wrong_value)` + `venom.negate` tool (29 tools now). Recall reports negatives; the injector renders them as `[WRONG, do not say: ...]`; `venom.verify` flags a repeated mistake as `contradicted` with `repeated_mistake`. Negations persist with the memory. | Negations are caller-asserted, not measured truth. The verbatim-match limitation of verify applies to them too. |
 | **Semantic search (bonus)** | `venom.memory.semantic` - `HashingEmbedder` (deterministic char-ngram hashing, offline) or `MiniLMEmbedder` (local sentence-transformers weights, lazy-loaded). `SemanticMemory.search` scores cosine similarity over keys AND values. | Hashing embeddings know morphology, not meaning ("car" vs "automobile" stay far apart). Scores are similarity, never verification. |
 
 Siblings read for this phase: `TMU` (DLR-IA looping), `ComplexityRouter`
@@ -734,6 +734,35 @@ looped generation) are availability-probed here and exercised in
 `experiments/e10_full_integrations.py`. Tested in
 `tests/test_full_integrations.py` (20 tests). Artifact:
 [`e10_full_integrations.json`](e10_full_integrations.json).
+
+## Phase G (v0.13.0) — the remaining P3s of the 100-feature plan
+
+Every feature the plan still owed, built with the same contract: measured,
+bounded, and honest about what it does NOT prove.
+
+| # | Feature | What it actually is | What it does NOT prove |
+|---|---|---|---|
+| 6 | **Memory compaction** | `store.compact(threshold)` — merges entries whose keys AND values are BOTH near-identical (char-ngram cosine ≥ threshold). A similar key with a different value is a different fact and is kept. | Semantic merging — "car" vs "automobile" stay separate; only character overlap is measured. |
+| 19 | **Replication** | `store.pull_from(source)` (one-way snapshot copy, digests travelling), `snapshot_replica(path)` + `MemoryStore.from_replica(...)` (checksum-verified; a tampered replica QUARANTINES). | Live sync or delete propagation — deletions in the source are NOT mirrored; the report says so. |
+| 42/44 | **Activation magnitude + position-embedding health** | `venom.sensors.probes` — per-layer residual L2 norms, and the cosine decay of the position table against position 0. | Health verdicts — depth growth and geometry are described, not judged. |
+| 48 | **Layer-dropout sensitivity** | `layer_sensitivity(model, tokenizer, text)` — ablates each block to identity and measures the final-distribution shift (top-1 change + KL), gradient-free, n+1 forwards. | A prune-safety ranking — ablation sensitivity and prune-safe-ness are different questions. |
+| 50 | **Embedding drift detector** | `embedding_drift_fingerprint(model)` + `embedding_drift(a, b)` — a deterministic geometric fingerprint of the embedding table; identical tables → delta 0.0. | Semantic drift — embeddings can move while behaviour stays fixed. |
+| 53 | **Knowledge boundary detection** | `boundary_report(store, questions)` — where the MEMORY BANK's coverage ends over a question set (covered / barely / uncovered). | The MODEL's knowledge — the host may know what the store lacks. |
+| 54 | **Model fatigue indicator** | `fatigue_report(...)` — output instability across repeated identical calls. Greedy decoding is deterministic; the report says so instead of calling stability a success. | A health score — with sampling, variance may be GOOD. |
+| 62 | **Pruning schedule** | `venom.surgeon.schedule.plan(target, steps, warmup)` — a monotone sparsity ramp ending exactly at the target; `check_progress` reports on/ahead/behind. | An executed prune — the surgeon stays report-only; the caller applies steps. |
+| 67 | **Weight diff export/import** | `venom.surgeon.weight_diff` — per-tensor SHA-256 digests (float32-normalised), diff of two snapshots, export of named tensors, import with name+shape validation, `dry_run`. | A full checkpoint, or a guarantee the restored weights are GOOD. |
+| 65/74/75 | **Report comparison, impact heatmap, HTML export** | `compare_reports(a, b)` (field deltas), `impact_heatmap_text` (ASCII bars, signs kept), `render_html(report)` (standalone page, escaped). | New analysis — they render whatever they were given. |
+| 89 | **Tool chaining** | `venom.chain` (29th tool) — multi-step workflows with `{step}` substitution; every step re-enters the same dispatch, so budget/caps/read-only all apply per step; chains do not nest. | A governance bypass — a refused step refuses inside the chain. |
+| 85 | **WebSocket server** | `venom.ws_server` — minimal RFC 6455 (handshake, masked client frames, ping/pong, 1 MiB cap) carrying the SAME JSON-RPC surface as the stdio server. Zero dependencies. | TLS, auth, or a production web server; binds 127.0.0.1 by default. |
+| 93/94 | **Backend probe** | `venom.backends.backend_report()` — measured import availability of onnxruntime / llama_cpp / vllm, with `wired: false` stated plainly for every non-transformers backend. | A backend — availability is probed, attachment is NOT built. |
+| 99 | **Docker image** | `Dockerfile` (base + `full` torch target) — stdio MCP server default, no weights bundled. | Built/pushed by CI — image publishing is the owner's call. |
+
+Deliberately NOT faked: MoE hooks (#91), VLM support (#92) and distributed
+VENOM (#95) need real infrastructure and real drift gates — they stay
+unimplemented rather than stubbed.
+
+Tested in `tests/test_v0130.py` (18 tests). Full suite: **409 passed +
+1 skipped**.
 
 ## The plan's exit gates — measured
 

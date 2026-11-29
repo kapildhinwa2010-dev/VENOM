@@ -17,6 +17,9 @@ restore / report).
 
 v0.7.1 adds venom.explain (why the reflex rewrote the last prompt) and
 venom.compare (verify two candidate answers against memory, side by side).
+
+v0.13.0 adds venom.chain: a multi-step workflow runner over the existing
+tools; each step still pays the budget and obeys every governance rule.
 """
 from __future__ import annotations
 
@@ -191,9 +194,27 @@ STATE_TOOLS = [
           {}),
 ]
 
+# --- v0.13.0: tool chaining (#89) -----------------------------------------
+CHAIN_TOOLS = [
+    _tool("venom.chain",
+          "Run a multi-step tool workflow in one call. Each step calls one "
+          "VENOM tool; string args may reference earlier results as "
+          "'{step_name}'. Every step pays the budget and obeys caps and "
+          "read-only mode exactly as a direct call would. Chains do not "
+          "nest.",
+          {"steps": {"type": "array", "items": {"type": "object",
+           "properties": {"call": {"type": "string"},
+                          "args": {"type": "object"},
+                          "as": {"type": "string"},
+                          "continue": {"type": "boolean",
+                                       "default": False}},
+           "required": ["call"]}}},
+          ["steps"]),
+]
+
 # The full Tier-1 surface.
 ALL_TOOLS = (P0_TOOLS + SELF_READ_TOOLS + INTERVENTION_TOOLS
-             + SURGERY_TOOLS + STATE_TOOLS)
+             + SURGERY_TOOLS + STATE_TOOLS + CHAIN_TOOLS)
 
 #: The names a plugin tool is forbidden to shadow (see tools/plugins.py).
 KNOWN_BUILTINS = frozenset(t["name"] for t in ALL_TOOLS)
