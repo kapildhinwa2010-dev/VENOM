@@ -66,8 +66,9 @@ SIBLINGS: Dict[str, Sibling] = {
         note="knowledge-slot capacity estimation",
     ),
     "fluidlayer": Sibling(
-        "fluidtech", "fluidlayer", "fluidlayer.memory", "pkg",
-        note="frozen register (exact slot memory) + fluid/combined layers",
+        "fluidtech", "fluidlayer", "fluidlayer.memory", "root",
+        note="frozen register (exact slot memory) + fluid/combined layers; "
+             "the package lives at the repo root, there is no src/ layout",
     ),
     "tmu": Sibling(
         "TMU", "tmu", "tmu.clock", "pkg",
@@ -295,3 +296,33 @@ def available_map() -> Dict[str, bool]:
 def source_map() -> Dict[str, str]:
     """{module_name: "installed" | "source" | "missing"}."""
     return {name: mode(name) for name in sorted(SIBLINGS)}
+
+
+def ensure_source_root(name: str) -> Optional[str]:
+    """Put the sibling's checkout ROOT on ``sys.path`` and return it.
+
+    Needed for siblings whose own modules import ACROSS top-level
+    packages of their repository (fluidtech's ``fluidlayer.base_kv_layer``
+    imports the top-level ``experiments`` and ``kv_cache`` packages, which
+    only resolve while the checkout root is on the path).  Unlike the
+    temporary path handling inside ``_load_source``, the entry added here
+    STAYS - the full-surface adapters import sibling submodules lazily, one
+    capability at a time, and each of those imports must be able to resolve
+    the sibling's own cross-package imports.
+
+    Returns the root path, or ``None`` when the sibling is unknown or has
+    no local checkout (an installed package needs no root on the path).
+    Never raises.
+    """
+    sib = SIBLINGS.get(name)
+    if sib is None:
+        return None
+    root = os.path.join(SIBLINGS_DIR, sib.repo)
+    if not os.path.isdir(root):
+        return None
+    try:
+        if root not in sys.path:
+            sys.path.insert(0, root)
+    except Exception:  # noqa: BLE001 - a broken sys.path must not kill the host
+        return None
+    return root
