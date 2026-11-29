@@ -26,7 +26,7 @@ generates the answer, and it never modifies the host's weights.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 from venom.memory.store import MemoryStore
@@ -75,6 +75,12 @@ class VenomConfig:
     max_delta: float = 0.1
     max_active_dials: int = 4
     drift_threshold: float = 0.02
+    # v0.8.0: tool governance. `read_only_tools=True` refuses every state-
+    # changing tool (memory writes, dials, surgery, snapshot restore) at the
+    # dispatch level. `tool_caps` caps TOTAL calls per tool name - a host
+    # that burns its `venom.dial` budget does not get it back by asking.
+    read_only_tools: bool = False
+    tool_caps: Dict[str, int] = field(default_factory=dict)
 
     @classmethod
     def from_toml(cls, path: str) -> "VenomConfig":
@@ -232,6 +238,10 @@ class VenomRuntime:
             verifier=self.verifier,
             injector=self.injector,
             plugins=self.plugins,
+            allow_write=not self.config.read_only_tools,
+            tool_caps=self.config.tool_caps,
+            stats_fn=self.stats,
+            config_fn=lambda: asdict(self.config),
         )
 
     def call_tool(self, name: str, args: Dict[str, Any]) -> dict:

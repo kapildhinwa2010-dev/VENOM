@@ -1,4 +1,4 @@
-# 🐍 THE VENOM-PARASITE — v0.7.1
+# 🐍 THE VENOM-PARASITE — v0.8.0
 
 **A plug-in layer for any AI.** Training-free middleware that gives a model
 memory, a clock, and read-access to its own forward pass — without changing
@@ -19,9 +19,10 @@ measured, bounded, and reversible.
 
 ## The tool surface (v0.3.0)
 
-Twenty-two tools: the fourteen the plan's TABLE 4 asked for, the state
-controls, (v0.7.0) `venom.search` + `venom.health`, and (v0.7.1)
-`venom.explain` + `venom.compare`:
+Twenty-seven tools: the fourteen the plan's TABLE 4 asked for, the state
+controls, (v0.7.0) `venom.search` + `venom.health`, (v0.7.1)
+`venom.explain` + `venom.compare`, and (v0.8.0) `venom.export`,
+`venom.import`, `venom.config`, `venom.stats` + `venom.logs`:
 
 | Tool | Tier | What it does |
 |---|---|---|
@@ -43,6 +44,11 @@ controls, (v0.7.0) `venom.search` + `venom.health`, and (v0.7.1)
 | `venom.health()` | 1+2 | Full diagnostics: memory, budget, persistence, which sensors are live, which deps exist. Read-only. |
 | `venom.explain()` | 1+2 | Why did the last prompt look the way it did? The injector's last decision verbatim - triggers ranked, recalls, rewrite reason - plus stats. Read-only. |
 | `venom.compare(a, b)` | 1+2 | Two candidate answers verified against memory side by side. Ties are reported as ties; no winner is invented. |
+| `venom.export()` | 1+2 | Full memory dump — keys, values, digests, metadata, chains. Digests travel, so a re-import restores tamper-detection too. |
+| `venom.import(records)` | 1+2 | Bulk import, validated per record; failures reported, never silently skipped. Explicit skip/overwrite conflict policy. |
+| `venom.config()` | 1+2 | The layer's configuration, READ-ONLY. Tuning is not a tool call — a host must not grade its own homework. |
+| `venom.stats()` | 1+2 | Measured usage counters: answers, injections, tool calls, budget events, uptime. |
+| `venom.logs(limit)` | 1+2 | The injector's recent interventions (rewrites and no-ops), oldest first. Session scope. |
 
 **Tier 1** = open-weight hosts (everything) · **Tier 2** = API-only hosts
 (memory + verify + state). The proxy serves Tier 2 by default, because an API
@@ -188,7 +194,7 @@ venom tools                         # print the MCP schemas
 
 | | |
 |---|---|
-| Test suite | ✅ **303/303 pass** (core + universal + tools + dials + prune + integrations + batch + Phases A and B) |
+| Test suite | ✅ **325/325 pass** (core + universal + tools + dials + prune + integrations + batch + Phases A, B and C) |
 | **Architecture sweep** | ✅ **22 of 30** models discovered across **18 distinct families** — every failure was an access problem (gated/renamed repo), **zero discovery failures** |
 | **Sibling-repo integration** | ✅ **23 sibling repos** wired as optional adapters; VENOM still runs with none installed |
 | **Bit-exact attach → detach on real models** | ✅ **GPT-2 124M, Qwen2.5-0.5B-Instruct, SmolLM2-135M-Instruct** — `bit_exact_during=true`, `bit_exact_after_detach=true`, identical logits hash |
@@ -347,7 +353,7 @@ based on published results.
 
 ```bash
 pip install -e ".[dev]"          # core, zero dependencies
-pytest -q                        # 303 tests; most need no torch and no network
+pytest -q                        # 325 tests; most need no torch and no network
 
 pip install -e ".[torch]"        # + torch, transformers, numpy
 pip install -e ".[dev,torch]"
@@ -519,6 +525,28 @@ stated:
 real ECC implementation that was not tested against injected bit errors would
 be a claim without a measurement — so what shipped is checksum-based
 detection with quarantine, labeled as exactly that.
+
+## Phase C (v0.8.0) — bulk memory, tool governance, trajectories
+
+The plan's third phase, same contract:
+
+| # | Feature | What it actually is |
+|---|---|---|
+| 9 | **Bulk import/export** | `store.export()` (JSON-ready dict, digests included) + `store.import_entries(records, on_conflict=skip/overwrite)`. Every record validated individually; failures reported, never silently skipped. An import is a RESTORE — supplied digests are kept, so tamper-detection survives a round trip. |
+| 10 | **Memory deduplication** | `store.deduplicate()` merges entries whose values are BYTE-IDENTICAL (same digest). It does not claim the merged keys were synonyms — no embeddings, no semantics. Dangling chain links are left for `gc()` to report honestly. |
+| 14 | **Audit trail** | An append-only, in-memory record of every write (remember / delete / link / import / dedup) with timestamp and session. SESSION SCOPE — it is not persisted, and the API says so. |
+| 15 | **Schema validation** | `store.validate()` checks entry shape, digest matches, tier and confidence ranges, chain endpoints — reporting each problem individually, never silently "fixing". |
+| 17 | **Garbage collection** | `store.gc()` removes only OBJECTIVE garbage: expired entries and chain links whose endpoints no longer exist. Nothing is judged important; only the caller's traffic knows that. |
+| 80/81 | **`venom.export` / `venom.import`** | The above as MCP tools (Tier 1+2). |
+| 82 | **`venom.config`** | The configuration, READ-ONLY. Tuning is deliberately not a tool call: a host that could edit its own guard rails would grade its own homework. |
+| 83 | **`venom.stats`** | Measured usage counters (answers, injections, tool calls, budget events, uptime). Counters only — nothing inferred. |
+| 84 | **`venom.logs`** | The injector's recent interventions — rewrites AND no-ops — oldest first, session scope. |
+| 87 | **Tool permissions** | `read_only_tools=True` (config or handler): every state-changing tool is refused at dispatch, BEFORE the budget is touched, so refusals never mute a read-only host. Enforcement, not advice. |
+| 88 | **Per-tool caps** | `tool_caps={"venom.dial": 2}` — a total lifetime cap per tool name for the handler. A tool whose cap is burnt does not come back by asking again. |
+| 25 | **Injection position** | `Injector(position="prefix" (default) / "suffix")`. A FORMAT choice only — no claim that either position is more accurate; that needs a benchmark, and none is run here. |
+| 29 | **Injection templates** | `Injector(template="Facts: {context}\nQ: {prompt}")` — a caller-supplied phrasing; both slots required, validated at construction. |
+| 40 | **Confidence timeline** | `venom.sensors.timeline.confidence_timeline(model, tok, text)` — one forward pass, per-position next-token entropy/margin/probability across the whole input. NOT word-importance: a high-entropy position can be genuinely open-ended. |
+| 72 | **Conv1D → Linear** | `venom.surgeon.convert.to_linear(model)` — GPT-2's transposed Conv1D projections become nn.Linear in place, bit-identical outputs (verified `torch.equal`). The first step any Linear-speaking pruning tool needs. |
 
 ## The plan's exit gates — measured
 

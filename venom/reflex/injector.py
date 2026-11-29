@@ -3,9 +3,16 @@
 GPT-2 and similar models have no function-calling ability, so the only way to
 give them memory is to rewrite the prompt. This module does that, and only
 when the reflex actually fires.
+
+v0.8.0: the rewrite is configurable - position (prefix, the tested default,
+or suffix) and an optional caller-supplied template with {context} and
+{prompt} slots. Both are FORMAT choices: nothing here claims one position or
+phrasing is better for accuracy - that would need a benchmark, and none is
+run here. Every decision is recorded in `history` for venom.logs.
 """
 from __future__ import annotations
 
+import time
 from collections import deque
 
 from venom.memory.store import MemoryStore
@@ -27,7 +34,8 @@ class Injector:
                  min_key_words: int = 2, min_key_chars: int = 6,
                  max_injections_per_window: int = 0, injection_window: int = 10,
                  inject_only_uncertain: bool = False,
-                 context_budget: ContextBudget | None = None):
+                 context_budget: ContextBudget | None = None,
+                 position: str = "prefix", template: str | None = None):
         self.store = store
         self.reflex = reflex or Reflex(store)
         self.max_entries = max_entries
@@ -49,6 +57,17 @@ class Injector:
         # v0.7.1: context window budget (#24). Characters are an approximation
         # of tokens, not a tokenizer - see context_budget.py for the caveat.
         self.context_budget = context_budget
+        # v0.8.0: where the context goes, and in what phrasing.
+        if position not in ("prefix", "suffix"):
+            raise ValueError("position must be 'prefix' or 'suffix'")
+        self.position = position
+        self.template = template
+        if template is not None and ("{context}" not in template
+                                     or "{prompt}" not in template):
+            raise ValueError("template must contain {context} and {prompt}")
+        # v0.8.0: intervention history for venom.logs (#84). The last 50
+        # decisions, oldest first; the full trail is venom.explain's job.
+        self.history: deque = deque(maxlen=50)
         # v0.7.1: the last action, for venom.explain (#77). Everything the
         # injector did is reported, including the decisions NOT to act.
         self.last_action: dict | None = None
@@ -91,7 +110,24 @@ class Injector:
                      uncertain: bool | None = None) -> dict:
         result = self._maybe_inject(prompt, auto_recall, uncertain)
         self.last_action = dict(result)
+        self.history.append({"ts": round(time.time(), 3),
+                             "reason": result.get("reason", ""),
+                             "changed": result.get("changed", False),
+                             "n_recalls": len(result.get("recalls", [])),
+                             "trigger": (result.get("triggers") or [{}])[0]
+                                        .get("reason", "none")})
         return result
+
+    def logs(self, limit: int = 20) -> dict:
+        """The recent interventions, oldest first (#84).
+
+        What it is: the injector's own record of what it did to recent
+        prompts. What it is NOT: a system log - anything that happened
+        before this process (or outside the injector) is not in here.
+        """
+        limit = max(int(limit), 0)
+        return {"ok": True, "events": list(self.history)[-limit:],
+                "total": len(self.history)}
 
     def _maybe_inject(self, prompt: str, auto_recall: bool,
                       uncertain: bool | None) -> dict:
@@ -150,27 +186,19 @@ class Injector:
                 "triggers": [t.__dict__ for t in ranked],
             }
 
-        # The single-line format is the contract shared with
-        # `venom/bench/correction_bench.py` (and with `MockHost`): everything
-        # between "CONTEXT:" and the first "|" is the context.
-        if len(hits) == 1:
-            prefix = f"CONTEXT: {hits[0].value} | "
-        else:
-            entries = " ; ".join(h.value for h in hits[: self.max_entries])
-            prefix = f"CONTEXT: {entries} | "
-
         # v0.7.1: context window budget (#24). `matching_keys` yields longest
         # first, so the tail of `hits` is the lowest-priority evidence; drop
-        # from the tail until the combined prompt fits. If even one recall
-        # cannot fit, inject nothing - truncating the QUESTION is worse than
-        # losing the memory.
+        # from the tail until the RENDERED prompt fits - the budget sees the
+        # actual output of the configured position/template, not a guessed
+        # prefix. If even one recall cannot fit, inject nothing - truncating
+        # the QUESTION is worse than losing the memory.
         dropped = 0
         if self.context_budget is not None:
             usable = list(hits[: self.max_entries])
             while usable:
-                entries = " ; ".join(h.value for h in usable)
-                prefix = f"CONTEXT: {entries} | "
-                if self.context_budget.fits(prefix, prompt):
+                rendered = self._render(
+                    " ; ".join(h.value for h in usable), prompt)
+                if self.context_budget.fits(rendered, ""):
                     break
                 usable.pop()
                 dropped += 1
@@ -185,10 +213,20 @@ class Injector:
             hits = usable
             self.context_budget.note_drop(dropped)
 
+        # The single-line format is the contract shared with
+        # `venom/bench/correction_bench.py` (and with `MockHost`): everything
+        # between "CONTEXT:" and the first "|" is the context.
+        if len(hits) == 1:
+            context = hits[0].value
+        else:
+            context = " ; ".join(h.value for h in hits[: self.max_entries])
+
         self.injections += 1
         self._window.append(1)
         result = {
-            "original": prompt, "injected": prefix + prompt, "changed": True,
+            "original": prompt,
+            "injected": self._render(context, prompt),
+            "changed": True,
             "recalls": [r.as_dict() for r in recalls],
             "reason": f"injected_{len(hits)}_via_{trigger.reason}",
             "triggers": [t.__dict__ for t in ranked],
@@ -196,6 +234,14 @@ class Injector:
         if dropped:
             result["dropped_for_budget"] = dropped
         return result
+
+    def _render(self, context: str, prompt: str) -> str:
+        """The configured rewrite. Default = the bench-format prefix."""
+        if self.template is not None:
+            return self.template.format(context=context, prompt=prompt)
+        if self.position == "suffix":
+            return f"{prompt} | CONTEXT: {context}"
+        return f"CONTEXT: {context} | " + prompt
 
     def as_prompt_fn(self):
         """Adapter for `venom.bench.correction_bench.run_bench`.

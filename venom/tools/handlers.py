@@ -19,6 +19,14 @@ MEMORY_TOOLS = (
     "venom.recall", "venom.remember", "venom.time_now",
     "venom.forget", "venom.verify",
 )
+
+# v0.8.0: tools that CHANGE state. A read-only handler refuses these before
+# the budget is even touched, so a read-only host cannot be talked into a
+# write by a well-meaning (or hostile) tool call.
+WRITE_TOOLS = frozenset({
+    "venom.remember", "venom.forget", "venom.import", "venom.dial",
+    "venom.prune", "venom.kill", "venom.write", "venom.restore",
+})
 STATE_TOOLS = ("venom.snapshot", "venom.restore", "venom.report")
 SELF_READ_TOOLS = (
     "venom.uncertainty", "venom.check_myself", "venom.why", "venom.where",
@@ -47,13 +55,24 @@ class ToolHandlers:
                  norm=None, lm_head=None, tokenizer=None, dials=None,
                  rollback=None, report_fn=None, pruner=None, verifier=None,
                  model=None, write=None, injector=None,
-                 plugins: PluginRegistry | None = None):
+                 plugins: PluginRegistry | None = None,
+                 allow_write: bool = True, tool_caps: Optional[Dict[str, int]] = None,
+                 stats_fn=None, config_fn=None):
         self.store = store
         self.budget = budget or Budget()
         # v0.7.1: the injector (for venom.explain) and the plugin registry
         # (for host-registered tools).
         self.injector = injector
         self.plugins = plugins
+        # v0.8.0: tool governance. `allow_write=False` is a hard read-only
+        # mode; `tool_caps` caps TOTAL calls per tool name for this handler's
+        # lifetime. Both are enforcement, not advice.
+        self.allow_write = bool(allow_write)
+        self.tool_caps = {str(k): int(v) for k, v in (tool_caps or {}).items()
+                          if int(v) > 0}
+        self._tool_uses: Dict[str, int] = {}
+        self.stats_fn = stats_fn
+        self.config_fn = config_fn
         self.probe = probe
         self.taps = taps if taps is not None else {}
         self.norm = norm
@@ -86,6 +105,19 @@ class ToolHandlers:
                 available += sorted(self.plugins.stats()["registered"])
             return {"ok": False, "error": "unknown_tool", "tool": name,
                     "available": available}
+
+        # v0.8.0: governance BEFORE budget - a refused call must not consume
+        # the caller's budget, or read-only hosts would be muted by refusals.
+        if name in WRITE_TOOLS and not self.allow_write:
+            return {"ok": False, "error": "read_only", "tool": name,
+                    "note": ("this handler was built read-only; no write tool "
+                             "is available, whatever the caller asks for")}
+        if self.tool_caps and name in self.tool_caps:
+            used = self._tool_uses.get(name, 0)
+            if used >= self.tool_caps[name]:
+                return {"ok": False, "error": "tool_cap_reached", "tool": name,
+                        "cap": self.tool_caps[name], "used": used}
+            self._tool_uses[name] = used + 1
 
         if not self.budget.take():
             return {"ok": False, "error": "budget_exhausted",
@@ -232,6 +264,42 @@ class ToolHandlers:
                         "stored_value": rec["value"]}
         return {"verdict": "unknown",
                 "reason": "no stored fact is mentioned in the answer"}
+
+    def _t_export(self, args):
+        """Full memory dump, digests included. Read-only."""
+        return {"ok": True, **self.store.export()}
+
+    def _t_import(self, args):
+        """Bulk import, validated per record (see MemoryStore.import_entries)."""
+        return self.store.import_entries(args.get("records") or [],
+                                         on_conflict=str(args.get("on_conflict",
+                                                                  "skip")))
+
+    def _t_config(self, args):
+        """The layer's configuration, read-only.
+
+        Tuning is deliberately NOT a tool call: a host that could edit its own
+        guard rails would be grading its own homework. This only reports.
+        """
+        if self.config_fn is None:
+            return {"ok": False, "error": "no_config",
+                    "note": "this handler was built without a config source"}
+        return {"ok": True, "config": self.config_fn()}
+
+    def _t_stats(self, args):
+        """Measured usage counters, read-only. No inference, no predictions."""
+        if self.stats_fn is None:
+            return {"ok": False, "error": "no_stats_source",
+                    "note": "this handler was built without a runtime behind it"}
+        return {"ok": True, **self.stats_fn()}
+
+    def _t_logs(self, args):
+        """The injector's recent interventions, oldest first. Read-only."""
+        if self.injector is None:
+            return {"ok": False, "error": "no_injector",
+                    "note": ("this host was attached without the memory "
+                             "injector, so there is no intervention history")}
+        return self.injector.logs(limit=int(args.get("limit", 20)))
 
     def _t_verify(self, args):
         """Check an answer against stored memory.
