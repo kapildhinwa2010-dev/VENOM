@@ -1,4 +1,4 @@
-# 🐍 THE VENOM-PARASITE — v0.8.0
+# 🐍 THE VENOM-PARASITE — v0.9.0
 
 **A plug-in layer for any AI.** Training-free middleware that gives a model
 memory, a clock, and read-access to its own forward pass — without changing
@@ -19,10 +19,11 @@ measured, bounded, and reversible.
 
 ## The tool surface (v0.3.0)
 
-Twenty-seven tools: the fourteen the plan's TABLE 4 asked for, the state
+Twenty-eight tools: the fourteen the plan's TABLE 4 asked for, the state
 controls, (v0.7.0) `venom.search` + `venom.health`, (v0.7.1)
-`venom.explain` + `venom.compare`, and (v0.8.0) `venom.export`,
-`venom.import`, `venom.config`, `venom.stats` + `venom.logs`:
+`venom.explain` + `venom.compare`, (v0.8.0) `venom.export`,
+`venom.import`, `venom.config`, `venom.stats` + `venom.logs`, and
+(v0.9.0) `venom.negate`:
 
 | Tool | Tier | What it does |
 |---|---|---|
@@ -35,7 +36,8 @@ controls, (v0.7.0) `venom.search` + `venom.health`, (v0.7.1)
 | `venom.where(concept)` | 1 | Which layer carries the information about a concept. |
 | `venom.dial(layer, delta)` | 1 | Bounded self-edit. Auto-rolls-back if the drift is too large. |
 | `venom.audit()` | 1 | Dead neurons, redundancy, compressibility. **Report only.** |
-| `venom.verify(answer)` | 1+2 | verified / contradicted / unknown against memory. |
+| `venom.verify(answer)` | 1+2 | verified / contradicted / unknown against memory. A recorded mistake repeated verbatim is always `contradicted`. |
+| `venom.negate(key, wrong_value)` | 1+2 | Record a mistake against a stored key (mistake-driven reflex). Recall reports it, verify flags repeats. |
 | `venom.forget(key)` | 1+2 | Retract a fact — the memory is not append-only. |
 | `venom.snapshot(tag)` | 1+2 | Take a rollback snapshot. |
 | `venom.restore(id)` | 1+2 | Restore a snapshot. |
@@ -194,7 +196,7 @@ venom tools                         # print the MCP schemas
 
 | | |
 |---|---|
-| Test suite | ✅ **325/325 pass** (core + universal + tools + dials + prune + integrations + batch + Phases A, B and C) |
+| Test suite | ✅ **343 pass/skip** (core + universal + tools + dials + prune + integrations + batch + Phases A, B, C and 2C) |
 | **Architecture sweep** | ✅ **22 of 30** models discovered across **18 distinct families** — every failure was an access problem (gated/renamed repo), **zero discovery failures** |
 | **Sibling-repo integration** | ✅ **23 sibling repos** wired as optional adapters; VENOM still runs with none installed |
 | **Bit-exact attach → detach on real models** | ✅ **GPT-2 124M, Qwen2.5-0.5B-Instruct, SmolLM2-135M-Instruct** — `bit_exact_during=true`, `bit_exact_after_detach=true`, identical logits hash |
@@ -353,7 +355,7 @@ based on published results.
 
 ```bash
 pip install -e ".[dev]"          # core, zero dependencies
-pytest -q                        # 325 tests; most need no torch and no network
+pytest -q                        # 343 tests; most need no torch and no network
 
 pip install -e ".[torch]"        # + torch, transformers, numpy
 pip install -e ".[dev,torch]"
@@ -547,6 +549,30 @@ The plan's third phase, same contract:
 | 29 | **Injection templates** | `Injector(template="Facts: {context}\nQ: {prompt}")` — a caller-supplied phrasing; both slots required, validated at construction. |
 | 40 | **Confidence timeline** | `venom.sensors.timeline.confidence_timeline(model, tok, text)` — one forward pass, per-position next-token entropy/margin/probability across the whole input. NOT word-importance: a high-entropy position can be genuinely open-ended. |
 | 72 | **Conv1D → Linear** | `venom.surgeon.convert.to_linear(model)` — GPT-2's transposed Conv1D projections become nn.Linear in place, bit-identical outputs (verified `torch.equal`). The first step any Linear-speaking pruning tool needs. |
+
+## Phase 2C (v0.9.0) — reasoning, real-time learning, mistake reflex
+
+The reasoning/learning phase, same contract. Design sources are two
+profile siblings, read and re-implemented natively (not imported): **TMU**
+(`src/tmu/looping.py`, the DLR-IA per-layer loop pattern with zero-init
+gates) and **ComplexityRouter** (`complexityrouter.py`, the complexity
+score). Every intervention is a bit-exact no-op until it has earned an
+effect - zero gates, zero B matrices, alpha=0 hooks.
+
+| Feature | What it actually is | What it does NOT prove |
+|---|---|---|
+| **Uncertainty-triggered thinking** | `venom.reasoning.think` - when the probe's last margin < `think_threshold`, the runtime rewrites the prompt into CoT/scratchpad form (`VenomConfig.auto_think=True`). Measured rewrites counted in telemetry. | The measurement is one turn STALE by construction (it acts on the previous forward pass). A wrapped prompt is a hint; a weak host may ignore it. Off by default. |
+| **Best-of-N voting** | `venom.reasoning.vote.best_of_n(generate_fn, prompt, n, verify_fn)` - N samples, each verified against memory, first verified wins; otherwise majority under normalization; equal support is reported as a tie. | The caller owns generation. Majority is agreement, NOT truth - majority fallback is labelled `selection="majority"`. |
+| **Layer loops (DLR-IA)** | `venom.reasoning.refine.LayerLoopRefiner` - re-runs one block `loops` times, `h += tanh(gate) * delta`. Gate zero-init: bit-exact no-op (verified `torch.equal`). `venom.reasoning.loops.loops_for(score)` maps ComplexityRouter's `complexity_score` to loop counts, clamped + monotone. | With a zero gate it provably changes nothing; with a trained gate the quality effect is an open measurement, not a claim. |
+| **Activation steering** | `venom.core.steering` - `SteeringVector.build` (mean positive minus mean negative hidden state, ActAdd recipe) + `Steerer.attach` forward hooks, `alpha=0` is a bit-exact no-op, `detach()` restores base logits exactly (verified). `max_norm` caps runaway vectors. | Building/attaching a vector is a mechanism, not a benefit claim. Wrong layer indices raise. |
+| **Hebbian fast weights (TTT)** | `venom.learning.fastweights.FastWeightMemory` - a session-scope matrix OUTSIDE the model, `W <- decay*W + lr*outer(v,k)` per interaction, `apply(x) = x + W@x` bounded by a row-norm cap, `reset()` at session end. | Zero matrix applies exactly nothing. Whether the nudges help is the caller's measurement. |
+| **Sleep-time LoRA consolidation** | `venom.learning.lora.consolidate(...)` - trains rank-decomposed adapters on the day's remembered examples (real autograd, adapter params only, rank<=16) and ACCEPTS them only when held-out logit drift <= `drift_threshold`. Fail -> adapters zeroed AND detached; base restored bit-exactly (verified). | The drift gate is a guard rail against forgetting, not a quality metric. Passing means "old logits barely moved", not "new knowledge is correct". |
+| **Mistake-driven reflex** | `store.negate(key, wrong_value)` + `venom.negate` tool (28 tools now). Recall reports negatives; the injector renders them as `[WRONG, do not say: ...]`; `venom.verify` flags a repeated mistake as `contradicted` with `repeated_mistake`. Negations persist with the memory. | Negations are caller-asserted, not measured truth. The verbatim-match limitation of verify applies to them too. |
+| **Semantic search (bonus)** | `venom.memory.semantic` - `HashingEmbedder` (deterministic char-ngram hashing, offline) or `MiniLMEmbedder` (local sentence-transformers weights, lazy-loaded). `SemanticMemory.search` scores cosine similarity over keys AND values. | Hashing embeddings know morphology, not meaning ("car" vs "automobile" stay far apart). Scores are similarity, never verification. |
+
+Siblings read for this phase: `TMU` (DLR-IA looping), `ComplexityRouter`
+(complexity scoring) - cloned, studied, re-implemented natively; no code
+imported, no dependency added.
 
 ## The plan's exit gates — measured
 

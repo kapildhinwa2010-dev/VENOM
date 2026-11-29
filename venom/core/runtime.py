@@ -81,6 +81,13 @@ class VenomConfig:
     # that burns its `venom.dial` budget does not get it back by asking.
     read_only_tools: bool = False
     tool_caps: Dict[str, int] = field(default_factory=dict)
+    # v0.9.0: uncertainty-triggered thinking (#2C-1). When True and the
+    # probe measured high uncertainty (margin below `think_threshold`) on
+    # the PREVIOUS forward pass, prompt_for wraps the prompt into
+    # scratchpad/CoT form. Off by default: the trigger acts one turn
+    # behind, and hosts that call tools should prefer venom.uncertainty.
+    auto_think: bool = False
+    think_threshold: float = 0.1
 
     @classmethod
     def from_toml(cls, path: str) -> "VenomConfig":
@@ -148,7 +155,11 @@ class VenomRuntime:
             "injections": 0,
             "tool_calls": 0,
             "budget_exhausted": 0,
+            "think_rewrites": 0,
         }
+        # v0.9.0: the think gate is created lazily - only when auto_think
+        # is on - so the default runtime imports nothing reasoning-related.
+        self._think_gate = None
         self._t0 = time.perf_counter()
 
         # --- host internals (all optional) ---
@@ -279,7 +290,25 @@ class VenomRuntime:
         For hosts that cannot call tools (GPT-2 and friends), the memory
         context is prepended. For hosts that CAN call tools, the caller may
         prefer `observe()` and let the model decide.
+
+        v0.9.0: with `auto_think` on, a prompt following a high-uncertainty
+        forward pass is wrapped into scratchpad/CoT form. The measurement
+        is one turn stale by construction; `should_think` reports that.
         """
+        if self.config.auto_think and self.probe is not None:
+            try:
+                u = self.probe.last_uncertainty()
+            except Exception:  # noqa: BLE001 - a broken sensor must not kill the reflex
+                u = None
+            gate = self._think_gate
+            if gate is None:
+                from venom.reasoning.think import ThinkGate
+                gate = ThinkGate(threshold=self.config.think_threshold)
+                self._think_gate = gate
+            rewritten = gate.maybe(text, u)
+            if rewritten != text:
+                self.telemetry["think_rewrites"] += 1
+            text = rewritten
         if not self.config.inject_memory:
             return text
         result = self.injector.maybe_inject(
