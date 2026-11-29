@@ -225,9 +225,9 @@ venom tools                         # print the MCP schemas
 
 | | |
 |---|---|
-| Test suite | ✅ **361 pass/skip** (core + universal + tools + dials + prune + integrations + batch + Phases A, B, C, 2C, D and E) |
+| Test suite | ✅ **371 pass/skip** (core + universal + tools + dials + prune + integrations + tier-1 + batch + Phases A, B, C, 2C, D and E) |
 | **Architecture sweep** | ✅ **22 of 30** models discovered across **18 distinct families** — every failure was an access problem (gated/renamed repo), **zero discovery failures** |
-| **Sibling-repo integration** | ✅ **23 sibling repos** wired as optional adapters; VENOM still runs with none installed |
+| **Sibling-repo integration** | ✅ **23 sibling repos** wired as optional adapters; VENOM still runs with none installed. **Tier-1 backends** (fluidtech exact register, TMU clock) wired + tested in `tests/test_tier1_integrations.py` |
 | **Bit-exact attach → detach on real models** | ✅ **GPT-2 124M, Qwen2.5-0.5B-Instruct, SmolLM2-135M-Instruct** — `bit_exact_during=true`, `bit_exact_after_detach=true`, identical logits hash |
 | Architecture discovery | ✅ **no hardcoded paths** — blocks/head/norm found by walking the module graph; `confidence` reported |
 | MCP stdio server | ✅ JSON-RPC 2.0 conformance tested (notification vs request, id preservation, error codes) |
@@ -656,6 +656,39 @@ host's willingness to read what is injected.
 
 Full transcript (verbatim), per-question outcomes and the replay are in
 [`e9_realtime_learning.json`](e9_realtime_learning.json).
+
+## Tier-1 sibling integrations: fluidtech + TMU
+
+Two big siblings are wired as **tier-1 backends** — the sibling's exact,
+verifiable core, and nothing else:
+
+| Sibling | Tier 1 (wired) | Tier 2 (NOT wired, on purpose) |
+|---|---|---|
+| **fluidtech** | `FrozenRegister` — append-only, write-once, 20-byte slot table; recall verifies a 64-bit key AND a 4-byte embedding signature and fails loud on mismatch | the sheaf-diffusion fluid state, band filter bank, grafts — research layers, no verified guarantee |
+| **TMU** | `AdvancedInternalClock` — elapsed/step time, token count, budget pressure | the zero-init `TimeManagementUnit` that conditions hidden states on a timestamp — at init it is the identity, so wiring it would add an effect VENOM cannot measure |
+
+```python
+from venom.integrations.tier1 import FluidTier1, TmuClockTier1, register_tier1_tools
+
+reg = FluidTier1(capacity=1024)     # tier 1 ONLY: the exact register
+reg.remember("capital of france", "Paris")
+reg.recall("capital of france")     # {'ok': True, 'value': 'Paris', ...}
+
+# as MCP plugin tools (only registered when the sibling is importable):
+from venom.tools.plugins import PluginRegistry
+plugins = PluginRegistry()
+register_tier1_tools(plugins)
+runtime.bind_host(plugins=plugins)
+# venom.fluid_remember / venom.fluid_recall / venom.fluid_stats
+# venom.clock_tick / venom.clock_state
+```
+
+The value text lives in a local id→text table the wrapper owns; the
+register guarantees the *id* is exact and fail-loud, not the text table —
+stated, not hidden. Missing siblings degrade to `{"ok": False, ...}`;
+`MemoryStore` stays the default memory and Python's `time` the default
+clock. Tested in `tests/test_tier1_integrations.py` (skips honestly when a
+sibling is absent).
 
 ## The plan's exit gates — measured
 

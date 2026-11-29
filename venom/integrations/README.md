@@ -22,7 +22,7 @@ implementations under `venom/sensors/` and `venom/memory/` are the fallback.
 | NEVER_LIE | `never_lie` | digest-guarded memory + fuzz | `venom/memory/` |
 | FactBase | `factbase` | fact triples | `venom/memory/` |
 | KNOW-VAULT | `know_vault` | key/activation store | `venom/memory/` |
-| fluidtech | `fluidlayer` | combined layer, deployment | `venom/memory/`, `venom/shell/` |
+| fluidtech | `fluidlayer` | combined layer, deployment | `venom/memory/`, `venom/shell/`, **tier 1**: `venom/integrations/tier1.py` (exact register) |
 | INNER-VOTE- | `inner_vote` | layer-wise consensus | `venom.check_myself` |
 | LOGIT-STREAM | `logit_stream` | logit tracing | `venom.why` |
 | STATE-MIRROR | `state_mirror` | state comparison | `venom.check_myself` |
@@ -37,8 +37,22 @@ implementations under `venom/sensors/` and `venom/memory/` are the fallback.
 | GEOMETRY-SCAN | `geometry_scan` | representation geometry | `venom/sensors/attribution.py` |
 | Draft_ponit_harness | `drift_point` | verification harness | `venom.verify` |
 | NOISE-STORM | `noise_storm` | robustness under noise | `venom/verify/drift.py` |
-| TMU | `tmu` | internal clock | `venom.time_now` |
+| TMU | `tmu` | internal clock | `venom.time_now`, **tier 1**: `venom/integrations/tier1.py` (internal clock) |
 | ComplexityRouter | `complexityrouter` | routing by complexity | `venom/reflex/` |
+
+## Tier 1: the two fully-wired backends
+
+fluidtech and TMU are wired one level deeper than the rest: their exact,
+verifiable cores are available as first-class backends in
+`venom/integrations/tier1.py` — `FluidTier1` (the FrozenRegister: exact,
+append-only, fail-loud) and `TmuClockTier1` (elapsed/step time, budget
+pressure), plus MCP plugin tools (`venom.fluid_remember`, `venom.fluid_recall`,
+`venom.fluid_stats`, `venom.clock_tick`, `venom.clock_state`) registered via
+`register_tier1_tools(plugins)`. **Tier 2 — fluidtech's sheaf-diffusion
+fluid state and TMU's zero-init time-conditioning unit — is deliberately NOT
+wired**: those layers add behaviour VENOM cannot measure, and the honesty
+contract forbids shipping an unmeasured effect. Missing siblings degrade to
+`{"ok": False, ...}`; nothing here is required to run VENOM.
 
 ## Install
 
