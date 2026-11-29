@@ -1,4 +1,4 @@
-# 🐍 THE VENOM-PARASITE — v0.13.0
+# 🐍 THE VENOM-PARASITE — v0.14.0
 
 **A plug-in layer for any AI.** Training-free middleware that gives a model
 memory, a clock, and read-access to its own forward pass — without changing
@@ -225,7 +225,7 @@ venom tools                         # print the MCP schemas
 
 | | |
 |---|---|
-| Test suite | ✅ **409 pass + 1 skip** (core + universal + tools + dials + prune + integrations + tier-1 + full-surface + batch + Phases A, B, C, 2C, D, E and G) |
+| Test suite | ✅ **416 pass + 1 skip** (core + universal + tools + dials + prune + integrations + tier-1 + full-surface + batch + Phases A, B, C, 2C, D, E, G and H) |
 | **Architecture sweep** | ✅ **22 of 30** models discovered across **18 distinct families** — every failure was an access problem (gated/renamed repo), **zero discovery failures** |
 | **Sibling-repo integration** | ✅ **23 sibling repos** wired as optional adapters; VENOM still runs with none installed. **Tier-1 backends** (fluidtech exact register, TMU clock) + **FULL surfaces** (fluidtech 20/20 capabilities, TMU 17/17) wired + tested in `tests/test_tier1_integrations.py` and `tests/test_full_integrations.py` |
 | **Bit-exact attach → detach on real models** | ✅ **GPT-2 124M, Qwen2.5-0.5B-Instruct, SmolLM2-135M-Instruct** — `bit_exact_during=true`, `bit_exact_after_detach=true`, identical logits hash |
@@ -762,6 +762,26 @@ VENOM (#95) need real infrastructure and real drift gates — they stay
 unimplemented rather than stubbed.
 
 Tested in `tests/test_v0130.py` (18 tests). Full suite: **409 passed +
+1 skipped**.
+
+## Phase H (v0.14.0) — the plan's final pass
+
+The last features the 100-feature plan owed. Same contract.
+
+| # | Feature | What it actually is | What it does NOT prove |
+|---|---|---|---|
+| 60 | **Quantization-aware reports** | `venom.surgeon.quantize.quantize_report` — per-tensor symmetric int8 SIMULATION: scale, max abs error, relative error, byte cost, reduction ×4.0 for int8. | An int8 runtime — nothing is quantized in place; the numbers describe a hypothetical dtype. |
+| 58 | **Vocabulary pruning** | `venom.surgeon.vocab` — a usage census over a calibration text (`vocab_usage_report`), plus `zero_unused_rows(..., execute=True)`: unused embedding rows set to EXACTLY zero. Shapes are KEPT so token ids never shift — row REMOVAL would renumber the tokenizer. | A size reduction (shapes unchanged — contributions removed, not parameters), and not a proof the tokens are useless in another domain. `execute=False` is the default. |
+| 59 | **Block-merge plan** | `venom.surgeon.merge.block_merge_plan` — adjacent-block flattened-weight cosine, ranked; twin towers (cos > 0.99) surface as candidates. | A merge — averaging two blocks still changes every downstream activation; nothing is merged. Weight cosine is parametric, not behavioural, evidence. |
+| 63 | **Post-prune LoRA hook** | `venom.surgeon.lora_hook.prune_recovery_hook` — a deliberate THIN pipeline over the existing drift-gated `consolidate`: one training loop, one gate, one implementation to audit. | Recovery — a gate pass means held-out logits barely moved, not that the prune was repaired. |
+| 91 | **MoE expert hooks** | `venom.sensors.moe` — detects same-shape ModuleList expert banks, attaches READ-ONLY forward counters, reports per-expert counts and a load-balance figure. | Routing control — the gate is never touched; an unrecognised layout reports `found: False` honestly. |
+| 92 | **VLM support** | `venom.sensors.multimodal.vlm_map` — locates text backbone / vision tower / projector by walking the module tree, and marks the backbone ATTACHABLE only when block discovery succeeds, so the standard VENOM attach works unchanged. | Image understanding — the vision tower is located and left alone. |
+
+Still honestly UNIMPLEMENTED (need real infrastructure + real drift gates,
+not stubs): ONNX and GGUF execution backends (#93/#94 — probed, not
+attached) and distributed VENOM (#95).
+
+Tested in `tests/test_v0140.py` (7 tests). Full suite: **416 passed +
 1 skipped**.
 
 ## The plan's exit gates — measured
