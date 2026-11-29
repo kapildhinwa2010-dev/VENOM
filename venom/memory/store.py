@@ -60,6 +60,13 @@ v0.8.0 additions (all native, same honesty contract):
   * gc()           - removes only OBJECTIVE garbage: expired entries and
                      chain links whose endpoints no longer exist. Nothing
                      is judged important or unimportant.
+  * negations      - mistake-driven reflex: `negate(key, wrong_value)`
+                     records a value the host got WRONG (caller-asserted -
+                     usually a user correction or a venom.verify failure).
+                     A recall of that key reports the negations so the
+                     injector can warn BEFORE the mistake repeats. A
+                     negation is a claim the caller makes; the store never
+                     decides on its own what was a mistake.
 """
 from __future__ import annotations
 
@@ -132,6 +139,7 @@ class Recall:
     age_s: Optional[float] = None
     confidence: Optional[float] = None
     source: Optional[str] = None
+    negatives: Optional[List[dict]] = None
 
     def as_dict(self):
         return asdict(self)
@@ -170,6 +178,9 @@ class MemoryStore:
         self.corruptions = 0
         # v0.8.0: append-only audit trail (session scope - NOT persisted).
         self.audit: List[dict] = []
+        # v0.9.0: negated values per key (mistake-driven reflex). Persisted
+        # with the store: a mistake that is forgotten is a mistake repeated.
+        self._negations: "OrderedDict[str, List[dict]]" = OrderedDict()
         # v0.3.1: optional on-disk persistence. The `persistent` flag in the
         # venom.remember tool schema used to be accepted and then ignored.
         self.persist_path = persist_path
@@ -296,6 +307,7 @@ class MemoryStore:
                       tier=tier,
                       confidence=rec.get("confidence"),
                       source=rec.get("source"),
+                      negatives=self.negatives_for(query),
                       age_s=round(time.time() - rec.get("ts", time.time()), 3))
 
     def recall_content(self, value: str) -> Recall:
@@ -344,6 +356,38 @@ class MemoryStore:
         if self.persist_path:
             self._persist()
         return {"ok": True, "from": a, "to": b}
+
+    # ------------------------------------------------------- negations
+    def negate(self, key: str, wrong_value: str, note: str = "") -> dict:
+        """Record that `wrong_value` is a WRONG answer for `key`.
+
+        The key must be a stored fact - a negation attached to nothing is a
+        warning nobody will ever read. The negation is caller-asserted: the
+        store does not judge what is a mistake, it only remembers the ones
+        it was told about.
+        """
+        k = self._k(key)
+        if not k:
+            return {"ok": False, "error": "empty_key"}
+        if k not in self._data:
+            return {"ok": False, "error": "key_not_stored", "key": k}
+        wrong = str(wrong_value).strip()
+        if not wrong:
+            return {"ok": False, "error": "empty_wrong_value"}
+        bucket = self._negations.setdefault(k, [])
+        if any(n["wrong_value"] == wrong for n in bucket):
+            return {"ok": True, "key": k, "already_recorded": True,
+                    "n_negations": len(bucket)}
+        bucket.append({"wrong_value": wrong, "ts": time.time(),
+                       "note": str(note)})
+        self._audit("negate", k)
+        if self.persist_path:
+            self._persist()
+        return {"ok": True, "key": k, "n_negations": len(bucket)}
+
+    def negatives_for(self, key: str) -> List[dict]:
+        """The recorded wrong values for a key (empty list if none)."""
+        return list(self._negations.get(self._k(key), []))
 
     def _audit(self, op: str, key: str) -> None:
         self.audit.append({"ts": round(time.time(), 3), "op": op,
@@ -598,6 +642,7 @@ class MemoryStore:
                 for k, v in self._data.items()
             ],
             "chains": dict(self._chains),
+            "negations": {k: list(v) for k, v in self._negations.items()},
         }
         # v0.7.1: blob-level checksum over the memory array. On load, a
         # mismatch QUARANTINES the file - nothing is loaded. Detection only:
@@ -666,6 +711,11 @@ class MemoryStore:
         for a, b in (blob.get("chains") or {}).items():
             if a in self._data and b in self._data:
                 self._chains[a] = b
+        for a, negs in (blob.get("negations") or {}).items():
+            if a in self._data and isinstance(negs, list):
+                self._negations[a] = [n for n in negs
+                                      if isinstance(n, dict)
+                                      and n.get("wrong_value")]
 
     def corrupt_for_test(self, key: str, new_value: str) -> None:
         """Deliberately break the digest. Used by the abstain benchmark."""

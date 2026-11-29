@@ -55,6 +55,12 @@ P0_TOOLS = [
           "last decision - triggers that fired (ranked), recalls, whether and "
           "why the prompt was rewritten - plus running injection stats. "
           "Read-only.", {}),
+    _tool("venom.negate",
+          "Record that a value is WRONG for a stored key (mistake-driven "
+          "reflex). The next recall of that key warns against repeating it, "
+          "and venom.verify flags answers that repeat the mistake.",
+          {"key": {"type": "string"}, "wrong_value": {"type": "string"},
+           "note": {"type": "string"}}, ["key", "wrong_value"]),
     _tool("venom.export",
           "Dump the full memory (keys, values, digests, metadata, chains) as "
           "a JSON-ready dict. The digests travel with the facts, so a "

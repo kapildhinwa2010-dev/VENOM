@@ -216,10 +216,22 @@ class Injector:
         # The single-line format is the contract shared with
         # `venom/bench/correction_bench.py` (and with `MockHost`): everything
         # between "CONTEXT:" and the first "|" is the context.
+        # v0.9.0: a fact with recorded negations carries its mistakes with it
+        # ("mistake-driven reflex") - the warning rides in the same context
+        # line, because a fact that arrives without its known-wrong answers
+        # invites the same mistake again.
+        def _render_hit(h):
+            negs = getattr(h, "negatives", None) or []
+            if not negs:
+                return h.value
+            wrong = "; ".join(n["wrong_value"] for n in negs)
+            return f"{h.value} [WRONG, do not say: {wrong}]"
+
         if len(hits) == 1:
-            context = hits[0].value
+            context = _render_hit(hits[0])
         else:
-            context = " ; ".join(h.value for h in hits[: self.max_entries])
+            context = " ; ".join(_render_hit(h)
+                                 for h in hits[: self.max_entries])
 
         self.injections += 1
         self._window.append(1)

@@ -24,8 +24,8 @@ MEMORY_TOOLS = (
 # the budget is even touched, so a read-only host cannot be talked into a
 # write by a well-meaning (or hostile) tool call.
 WRITE_TOOLS = frozenset({
-    "venom.remember", "venom.forget", "venom.import", "venom.dial",
-    "venom.prune", "venom.kill", "venom.write", "venom.restore",
+    "venom.remember", "venom.forget", "venom.import", "venom.negate",
+    "venom.dial", "venom.prune", "venom.kill", "venom.write", "venom.restore",
 })
 STATE_TOOLS = ("venom.snapshot", "venom.restore", "venom.report")
 SELF_READ_TOOLS = (
@@ -254,6 +254,15 @@ class ToolHandlers:
         """
         from venom.memory.store import norm
         ans = norm(answer)
+        # v0.9.0: a recorded mistake repeated verbatim is the strongest
+        # signal - check the negations before the verified values.
+        for k, negs in self.store._negations.items():
+            for n in negs:
+                if norm(n["wrong_value"]) and norm(n["wrong_value"]) in ans:
+                    return {"verdict": "contradicted", "key": k,
+                            "repeated_mistake": n["wrong_value"],
+                            "note": ("the answer repeats a value that was "
+                                     "recorded as wrong for this key")}
         for k, rec in self.store._data.items():
             val = norm(rec["value"])
             if val and val in ans:
@@ -264,6 +273,12 @@ class ToolHandlers:
                         "stored_value": rec["value"]}
         return {"verdict": "unknown",
                 "reason": "no stored fact is mentioned in the answer"}
+
+    def _t_negate(self, args):
+        """Record a mistake against a stored key (see MemoryStore.negate)."""
+        return self.store.negate(args.get("key", ""),
+                                 args.get("wrong_value", ""),
+                                 note=str(args.get("note", "")))
 
     def _t_export(self, args):
         """Full memory dump, digests included. Read-only."""
@@ -314,10 +329,33 @@ class ToolHandlers:
         if not answer:
             return {"ok": False, "error": "empty_answer"}
 
+        from venom.memory.store import norm
+        ans = norm(answer)
+        # v0.9.0: a recorded mistake repeated verbatim is the strongest
+        # signal - it outranks the stored value, whichever key path we take.
+        negation_hit = None
+        if key:
+            for n in self.store.negatives_for(key):
+                if norm(n["wrong_value"]) and norm(n["wrong_value"]) in ans:
+                    negation_hit = (self.store._k(key), n["wrong_value"])
+                    break
+        else:
+            for k, negs in self.store._negations.items():
+                for n in negs:
+                    if norm(n["wrong_value"]) and norm(n["wrong_value"]) in ans:
+                        negation_hit = (k, n["wrong_value"])
+                        break
+                if negation_hit:
+                    break
+        if negation_hit:
+            return {"ok": True, "verdict": "contradicted",
+                    "key": negation_hit[0], "repeated_mistake": negation_hit[1],
+                    "note": ("the answer repeats a value that was recorded "
+                             "as wrong for this key")}
+
         if not key:
             # look for any stored key mentioned in the answer
-            from venom.memory.store import norm
-            mentioned = [k for k in self.store._data if k in norm(answer)]
+            mentioned = [k for k in self.store._data if k in ans]
             if not mentioned:
                 return {"ok": True, "verdict": "unknown",
                         "reason": "no stored fact is mentioned in the answer"}
@@ -327,7 +365,6 @@ class ToolHandlers:
         if rec.status != "hit":
             return {"ok": True, "verdict": "unknown", "reason": rec.reason, "key": rec.key}
 
-        from venom.memory.store import norm
         if norm(rec.value) and norm(rec.value) in norm(answer):
             return {"ok": True, "verdict": "verified", "key": rec.key,
                     "value": rec.value}
