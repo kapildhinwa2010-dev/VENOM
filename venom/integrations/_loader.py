@@ -66,8 +66,9 @@ SIBLINGS: Dict[str, Sibling] = {
         note="knowledge-slot capacity estimation",
     ),
     "fluidlayer": Sibling(
-        "fluidtech", "fluidlayer", "fluidlayer.memory", "pkg",
-        note="frozen register (exact slot memory) + fluid/combined layers",
+        "fluidtech", "fluidlayer", "fluidlayer.memory", "root",
+        note="frozen register (exact slot memory) + fluid/combined layers; "
+             "the package lives at the repo root, there is no src/ layout",
     ),
     "tmu": Sibling(
         "TMU", "tmu", "tmu.clock", "pkg",
