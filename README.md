@@ -1,4 +1,4 @@
-# 🐍 THE VENOM-PARASITE — v0.9.0
+# 🐍 THE VENOM-PARASITE — v0.10.0
 
 **A plug-in layer for any AI.** Training-free middleware that gives a model
 memory, a clock, and read-access to its own forward pass — without changing
@@ -196,7 +196,7 @@ venom tools                         # print the MCP schemas
 
 | | |
 |---|---|
-| Test suite | ✅ **343 pass/skip** (core + universal + tools + dials + prune + integrations + batch + Phases A, B, C and 2C) |
+| Test suite | ✅ **354 pass/skip** (core + universal + tools + dials + prune + integrations + batch + Phases A, B, C, 2C and D) |
 | **Architecture sweep** | ✅ **22 of 30** models discovered across **18 distinct families** — every failure was an access problem (gated/renamed repo), **zero discovery failures** |
 | **Sibling-repo integration** | ✅ **23 sibling repos** wired as optional adapters; VENOM still runs with none installed |
 | **Bit-exact attach → detach on real models** | ✅ **GPT-2 124M, Qwen2.5-0.5B-Instruct, SmolLM2-135M-Instruct** — `bit_exact_during=true`, `bit_exact_after_detach=true`, identical logits hash |
@@ -355,7 +355,7 @@ based on published results.
 
 ```bash
 pip install -e ".[dev]"          # core, zero dependencies
-pytest -q                        # 343 tests; most need no torch and no network
+pytest -q                        # 354 tests; most need no torch and no network
 
 pip install -e ".[torch]"        # + torch, transformers, numpy
 pip install -e ".[dev,torch]"
@@ -573,6 +573,20 @@ effect - zero gates, zero B matrices, alpha=0 hooks.
 Siblings read for this phase: `TMU` (DLR-IA looping), `ComplexityRouter`
 (complexity scoring) - cloned, studied, re-implemented natively; no code
 imported, no dependency added.
+
+## Phase D (v0.10.0) — durability, migration, docs
+
+The durability phase, same contract - nothing here invents data or claims
+a security property it cannot measure:
+
+| # | Feature | What it actually is | What it does NOT prove |
+|---|---|---|---|
+| 18 | **Encrypted memory at rest** | `venom.memory.vault.Vault` + `store.save_vault(path, passphrase)` / `MemoryStore.from_vault(...)`. PBKDF2-HMAC-SHA256 (200k iterations, 16-byte salt), SHA-256 counter-block keystream, HMAC over the whole envelope. A wrong passphrase and a tampered file both return `bad_mac` - the envelope never says which. | A purpose-built STDLIB construction, NOT an audited cipher suite - it defends a fact file against casual reading and tampering, not a motivated cryptanalyst. Protects at REST only; a running session holds plaintext in process memory. |
+| 20 | **Memory migration tool** | `venom.memory.migrate` - `detect_version`, `migrate_blob` (v1/v2 -> v3 with DOCUMENTED defaults: tier=hot, confidence=1.0, source=host, seq=index), `migrate_file` (backs up to `.bak` first, re-checksums, refuses to down-grade a newer blob). | It never invents data - missing fields get defaults, not guesses. Anything unrecognisable is reported, not forced. |
+| 12 | **Cross-session linking** | `store.link_peer(name, other_store)` + `recall_peer` / `recall_all`. Peer facts are labelled `peer:<name>` and NEVER copied into the local session - explicit read-through, not silent mixing. | A peer is read at call time; it is not a replication or sync system. |
+| 13 | **Delta encoding** | `store.export_delta(since_seq)` - entries added/updated after a bookmark, digests travelling; `import_delta` applies them (overwrite default). The `seq` field is now persisted and restored verbatim, so cursors survive restarts. | Deletions are NOT captured (no tombstones) - the docstring says so; use a full export when deletions matter. |
+| 98 | **CLI autocomplete** | `venom autocomplete --shell bash\|zsh\|fish` - a static completion script to source. | A generated suggestion, not parser reflection: new subcommands need the script updated. |
+| 100 | **Docs site** | `mkdocs.yml` + `docs/` (index, tool surface, phase history, limitations). `pip install mkdocs && mkdocs serve`. | Static files; mkdocs itself is not a dependency. |
 
 ## The plan's exit gates — measured
 

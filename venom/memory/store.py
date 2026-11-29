@@ -171,6 +171,8 @@ class MemoryStore:
         self.namespace = _NS_BAD.sub("-", namespace.strip().lower()) if namespace else ""
         self._data: "OrderedDict[str, dict]" = OrderedDict()
         self._chains: "OrderedDict[str, str]" = OrderedDict()
+        # v0.10.0: named peer stores for explicit cross-session recall (#12)
+        self._peers: "OrderedDict[str, MemoryStore]" = OrderedDict()
         self._seq = 0
         self.evictions = 0
         self.expired = 0
@@ -617,15 +619,8 @@ class MemoryStore:
                 "dangling_links_removed": len(dangling),
                 "slots": len(self._data), "chains": len(self._chains)}
 
-    def _persist(self) -> None:
-        """Write the store to disk atomically.
-
-        The persisted digest is the one the value had when it was written. If
-        the file is edited by hand, the recall abstains instead of returning
-        the tampered value.
-        """
-        if not self.persist_path:
-            return
+    def _blob(self) -> dict:
+        """The persistable state of this store, version 3."""
         blob = {
             "version": 3,
             "session_id": self.session_id,
@@ -638,7 +633,8 @@ class MemoryStore:
                  "confidence": v.get("confidence", 1.0),
                  "source": v.get("source", "host"),
                  "hits": v.get("hits", 0),
-                 "expires": v.get("expires")}
+                 "expires": v.get("expires"),
+                 "seq": v.get("seq", 0)}
                 for k, v in self._data.items()
             ],
             "chains": dict(self._chains),
@@ -650,6 +646,18 @@ class MemoryStore:
         blob["checksum"] = hashlib.sha256(
             json.dumps(blob["memory"], sort_keys=True, default=str)
             .encode("utf-8")).hexdigest()
+        return blob
+
+    def _persist(self) -> None:
+        """Write the store to disk atomically.
+
+        The persisted digest is the one the value had when it was written. If
+        the file is edited by hand, the recall abstains instead of returning
+        the tampered value.
+        """
+        if not self.persist_path:
+            return
+        blob = self._blob()
         directory = os.path.dirname(os.path.abspath(self.persist_path)) or "."
         os.makedirs(directory, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
@@ -707,7 +715,8 @@ class MemoryStore:
                          confidence=entry.get("confidence", 1.0),
                          source=entry.get("source", "host"),
                          hits=entry.get("hits", 0),
-                         expires=entry.get("expires"))
+                         expires=entry.get("expires"),
+                         seq=entry.get("seq"))
         for a, b in (blob.get("chains") or {}).items():
             if a in self._data and b in self._data:
                 self._chains[a] = b
@@ -716,6 +725,142 @@ class MemoryStore:
                 self._negations[a] = [n for n in negs
                                       if isinstance(n, dict)
                                       and n.get("wrong_value")]
+
+    # -------------------------------------------------- v0.10.0: vault (#18)
+    def save_vault(self, path: str, passphrase: str) -> dict:
+        """Persist this store ENCRYPTED (see venom.memory.vault.Vault).
+
+        The same version-3 blob, sealed with a passphrase. Honest limits in
+        the vault docstring apply here word for word: stdlib construction,
+        not an audited cipher suite; protects at rest only.
+        """
+        from venom.memory.vault import Vault
+        Vault(passphrase).save(self._blob(), path)
+        return {"ok": True, "path": path, "n_entries": len(self._data),
+                "note": "encrypted at rest; while the session runs the "
+                        "facts live in process memory as plaintext"}
+
+    @classmethod
+    def from_vault(cls, path: str, passphrase: str,
+                   session_id: str = "default") -> "MemoryStore":
+        """Build a store from a vault file. Tampering -> an empty store
+        with `quarantined=True` (the plaintext-blob contract, unchanged)."""
+        from venom.memory.vault import open_vault
+        store = cls(session_id=session_id)
+        out = open_vault(path, passphrase)
+        if not out.get("ok"):
+            store.quarantined = True
+            store.corruptions += 1
+            return store
+        blob = out["blob"]
+        checksum = blob.get("checksum")
+        if checksum is not None:
+            expected = hashlib.sha256(
+                json.dumps(blob.get("memory", []), sort_keys=True,
+                           default=str).encode("utf-8")).hexdigest()
+            if expected != checksum:
+                store.quarantined = True
+                store.corruptions += 1
+                return store
+        for entry in blob.get("memory", []):
+            store.restore(entry.get("key", ""), entry.get("value", ""),
+                          entry.get("digest"), tier=entry.get("tier", "hot"),
+                          ts=entry.get("ts"),
+                          confidence=entry.get("confidence", 1.0),
+                          source=entry.get("source", "host"),
+                          hits=entry.get("hits", 0),
+                          expires=entry.get("expires"),
+                          seq=entry.get("seq"))
+        for a, b in (blob.get("chains") or {}).items():
+            if a in store._data and b in store._data:
+                store._chains[a] = b
+        for a, negs in (blob.get("negations") or {}).items():
+            if a in store._data and isinstance(negs, list):
+                store._negations[a] = [n for n in negs
+                                       if isinstance(n, dict) and n.get("wrong_value")]
+        return store
+
+    # ---------------------------------------- v0.10.0: cross-session (#12)
+    def link_peer(self, name: str, peer: "MemoryStore") -> dict:
+        """Register another session's store as a named peer.
+
+        Peers are READ THROUGH explicitly - `recall_peer` / `recall_all` -
+        never silently mixed into local recall: a fact from another session
+        must say where it came from, in its `source`.
+        """
+        if not name or not isinstance(peer, MemoryStore):
+            return {"ok": False, "reason": "bad_peer"}
+        if peer is self:
+            return {"ok": False, "reason": "self_peer"}
+        self._peers[str(name)] = peer
+        return {"ok": True, "name": str(name),
+                "peer_session": peer.session_id,
+                "peer_entries": len(peer._data)}
+
+    def recall_peer(self, name: str, query: str) -> Recall:
+        """Recall from ONE named peer. The source labels the fact's origin."""
+        peer = self._peers.get(str(name))
+        if peer is None:
+            return Recall(status="miss", reason="unknown_peer", key=query)
+        rec = peer.recall(query)
+        rec.source = f"peer:{name}" if rec.status == "hit" else rec.source
+        return rec
+
+    def recall_all(self, query: str) -> dict:
+        """Local recall first, then every peer. Each hit carries its origin."""
+        hits = []
+        local = self.recall(query)
+        if local.status == "hit":
+            hits.append({"origin": f"session:{self.session_id}",
+                         "key": local.key, "value": local.value,
+                         "confidence": local.confidence})
+        for name, peer in self._peers.items():
+            rec = peer.recall(query)
+            if rec.status == "hit":
+                hits.append({"origin": f"peer:{name}", "key": rec.key,
+                             "value": rec.value, "confidence": rec.confidence})
+        return {"ok": True, "query": query, "hits": hits,
+                "note": "facts from other sessions are labelled; nothing is "
+                        "copied into this session's memory"}
+
+    # --------------------------------------------- v0.10.0: delta sync (#13)
+    @property
+    def cursor(self) -> int:
+        """The current write sequence - a delta bookmark."""
+        return self._seq
+
+    def export_delta(self, since_seq: int) -> dict:
+        """Entries ADDED OR UPDATED since a sequence number.
+
+        HONEST LIMIT: deletions are NOT captured - there are no tombstones.
+        A peer that needs deletions must do a full export/import. Digests
+        travel, so tamper-detection survives the delta like a full import.
+        """
+        try:
+            since = int(since_seq)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "bad_since_seq"}
+        changed = [self._export_entry(k) for k, v in self._data.items()
+                   if v.get("seq", 0) > since]
+        return {"ok": True, "since_seq": since, "cursor": self._seq,
+                "changed": changed, "n_changed": len(changed),
+                "note": "additions and updates only - deletions are NOT in "
+                        "deltas; use a full export for that"}
+
+    def import_delta(self, records, on_conflict: str = "overwrite") -> dict:
+        """Apply a delta (a validated import_entries with overwrite default)."""
+        out = self.import_entries(records, on_conflict=on_conflict)
+        out["delta"] = True
+        return out
+
+    def _export_entry(self, key: str) -> dict:
+        v = self._data[key]
+        return {"key": key, "value": v["value"], "digest": v["digest"],
+                "tier": v.get("tier", "hot"), "ts": v.get("ts"),
+                "confidence": v.get("confidence", 1.0),
+                "source": v.get("source", "host"),
+                "hits": v.get("hits", 0), "expires": v.get("expires"),
+                "seq": v.get("seq", 0)}
 
     def corrupt_for_test(self, key: str, new_value: str) -> None:
         """Deliberately break the digest. Used by the abstain benchmark."""
@@ -727,7 +872,8 @@ class MemoryStore:
     def restore(self, key: str, value: str, dig: Optional[str] = None,
                 tier: str = "hot", ts: Optional[float] = None,
                 confidence: float = 1.0, source: str = "host",
-                hits: int = 0, expires: Optional[float] = None) -> dict:
+                hits: int = 0, expires: Optional[float] = None,
+                seq: Optional[int] = None) -> dict:
         """Re-insert a persisted entry WITH its persisted digest.
 
         v0.1.2: the digest is deliberately NOT recomputed. `remember()` would
@@ -742,13 +888,19 @@ class MemoryStore:
             conf = min(max(float(confidence), 0.0), 1.0)
         except (TypeError, ValueError):
             conf = 1.0
-        self._seq = max(self._seq, hits) + 1
+        # v0.10.0: a persisted seq is restored verbatim (delta cursors depend
+        # on it); without one the old hits-based approximation stands.
+        if seq is not None:
+            self._seq = max(self._seq, int(seq))
+        else:
+            self._seq = max(self._seq, hits) + 1
+        entry_seq = int(seq) if seq is not None else self._seq
         self._data[k] = {"value": value, "digest": dig if dig else digest(value),
                          "tier": tier if tier in TIER_RANK else "hot",
                          "ts": ts if ts is not None else time.time(),
                          "confidence": conf, "source": str(source),
                          "hits": int(hits), "expires": expires,
-                         "seq": self._seq}
+                         "seq": entry_seq}
         self._data.move_to_end(k)
         return {"ok": True, "key": k}
 

@@ -1,0 +1,14 @@
+# Phase history
+
+| Phase | Version | Theme | Highlights |
+|---|---|---|---|
+| v0.6.2 | - | siblings + CLI | rule_forager + llm_equation adapters, `venom batch` |
+| A | 0.7.0 | memory + reflex | tiers, temporal, namespaces, adaptive margin, gated injection, TOML config, surgery pre-flight, DenseTap |
+| B | 0.7.1 | advanced memory | causal chains, content recall, eviction policies, TTL, checksum quarantine, trigger priority, context budget, entropy heatmap, head surgery, REST server |
+| C | 0.8.0 | governance | bulk export/import, dedup, audit, validate, gc, read-only mode, tool caps, injection templates, confidence timeline, Conv1D→Linear |
+| 2C | 0.9.0 | reasoning + learning | uncertainty-triggered thinking, best-of-N voting, layer loops (TMU DLR-IA), steering, fast weights, sleep-time LoRA, mistake reflex, semantic search |
+| D | 0.10.0 | durability + docs | encrypted vaults, migration tool, cross-session peers, delta sync, CLI autocomplete, docs site |
+
+Design sources for 2C: the **TMU** repo (DLR-IA looping) and
+**ComplexityRouter** (complexity scoring), read and re-implemented
+natively - no code imported.
