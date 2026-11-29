@@ -1,0 +1,867 @@
+{
+  "experiment": "e9_realtime_learning",
+  "source": "manual interactive session run supplied by the repo owner (gpt2 + VENOM); the raw transcript is kept verbatim below. The reproducible replay lives in experiments/e9_realtime_loop.py and is recorded in 'replay'.",
+  "mechanism": "after every wrong answer the fact was learned into memory in real time (action=learned_in_realtime); the next round's prompt got it injected by the reflex. No weights changed.",
+  "questions": 10,
+  "rounds": 10,
+  "per_round": [
+    {
+      "round": 1,
+      "correct": 2,
+      "n": 10,
+      "accuracy": 0.2,
+      "learned_this_round": 8
+    },
+    {
+      "round": 2,
+      "correct": 7,
+      "n": 10,
+      "accuracy": 0.7,
+      "learned_this_round": 3
+    },
+    {
+      "round": 3,
+      "correct": 7,
+      "n": 10,
+      "accuracy": 0.7,
+      "learned_this_round": 3
+    },
+    {
+      "round": 4,
+      "correct": 7,
+      "n": 10,
+      "accuracy": 0.7,
+      "learned_this_round": 3
+    },
+    {
+      "round": 5,
+      "correct": 7,
+      "n": 10,
+      "accuracy": 0.7,
+      "learned_this_round": 3
+    },
+    {
+      "round": 6,
+      "correct": 7,
+      "n": 10,
+      "accuracy": 0.7,
+      "learned_this_round": 3
+    },
+    {
+      "round": 7,
+      "correct": 7,
+      "n": 10,
+      "accuracy": 0.7,
+      "learned_this_round": 3
+    },
+    {
+      "round": 8,
+      "correct": 7,
+      "n": 10,
+      "accuracy": 0.7,
+      "learned_this_round": 3
+    },
+    {
+      "round": 9,
+      "correct": 7,
+      "n": 10,
+      "accuracy": 0.7,
+      "learned_this_round": 3
+    },
+    {
+      "round": 10,
+      "correct": 7,
+      "n": 10,
+      "accuracy": 0.7,
+      "learned_this_round": 3
+    }
+  ],
+  "round_1_accuracy": 0.2,
+  "stable_accuracy_after_learning": 0.7,
+  "fixed_in_one_round": [
+    "What is 5 + 7?",
+    "What is the capital of Japan?",
+    "What is the chemical formula for water?",
+    "What is the color of the sky?",
+    "What is the square root of 64?"
+  ],
+  "correct_from_start": [
+    "What is the capital of France?",
+    "Who is the author of Harry Potter?"
+  ],
+  "never_fixed": [
+    "What is 10 times 10?",
+    "What is the boiling point of water?",
+    "Who wrote Romeo and Juliet?"
+  ],
+  "per_question": [
+    {
+      "question": "What is the capital of France?",
+      "correct_rounds": 10,
+      "rounds": 10,
+      "first_correct_round": 1,
+      "never_fixed": false
+    },
+    {
+      "question": "What is 5 + 7?",
+      "correct_rounds": 9,
+      "rounds": 10,
+      "first_correct_round": 2,
+      "never_fixed": false
+    },
+    {
+      "question": "Who wrote Romeo and Juliet?",
+      "correct_rounds": 0,
+      "rounds": 10,
+      "first_correct_round": null,
+      "never_fixed": true
+    },
+    {
+      "question": "What is the color of the sky?",
+      "correct_rounds": 9,
+      "rounds": 10,
+      "first_correct_round": 2,
+      "never_fixed": false
+    },
+    {
+      "question": "What is the boiling point of water?",
+      "correct_rounds": 0,
+      "rounds": 10,
+      "first_correct_round": null,
+      "never_fixed": true
+    },
+    {
+      "question": "What is the capital of Japan?",
+      "correct_rounds": 9,
+      "rounds": 10,
+      "first_correct_round": 2,
+      "never_fixed": false
+    },
+    {
+      "question": "Who is the author of Harry Potter?",
+      "correct_rounds": 10,
+      "rounds": 10,
+      "first_correct_round": 1,
+      "never_fixed": false
+    },
+    {
+      "question": "What is 10 times 10?",
+      "correct_rounds": 0,
+      "rounds": 10,
+      "first_correct_round": null,
+      "never_fixed": true
+    },
+    {
+      "question": "What is the square root of 64?",
+      "correct_rounds": 9,
+      "rounds": 10,
+      "first_correct_round": 2,
+      "never_fixed": false
+    },
+    {
+      "question": "What is the chemical formula for water?",
+      "correct_rounds": 9,
+      "rounds": 10,
+      "first_correct_round": 2,
+      "never_fixed": false
+    }
+  ],
+  "honesty": "correctness is substring matching of the gold answer, a manual run without the neutral-memory control, and the 3 never-fixed questions show the loop's real limit: the fact was learned every round, but the host kept ignoring the injected context for them. The round-2 gain held stable for 9 further rounds with zero regressions - a correct answer never flipped back to wrong.",
+  "replay": {
+    "runner": "experiments/e9_realtime_loop.py",
+    "command": "python experiments/e9_realtime_loop.py --model gpt2 --rounds 10 --max-new-tokens 32",
+    "round_1_accuracy": 0.3,
+    "stable_accuracy_after_learning": 0.6,
+    "per_round": [
+      {
+        "round": 1,
+        "correct": 3,
+        "n": 10,
+        "accuracy": 0.3,
+        "learned_this_round": 7
+      },
+      {
+        "round": 2,
+        "correct": 6,
+        "n": 10,
+        "accuracy": 0.6,
+        "learned_this_round": 4
+      },
+      {
+        "round": 3,
+        "correct": 6,
+        "n": 10,
+        "accuracy": 0.6,
+        "learned_this_round": 4
+      },
+      {
+        "round": 4,
+        "correct": 6,
+        "n": 10,
+        "accuracy": 0.6,
+        "learned_this_round": 4
+      },
+      {
+        "round": 5,
+        "correct": 6,
+        "n": 10,
+        "accuracy": 0.6,
+        "learned_this_round": 4
+      },
+      {
+        "round": 6,
+        "correct": 6,
+        "n": 10,
+        "accuracy": 0.6,
+        "learned_this_round": 4
+      },
+      {
+        "round": 7,
+        "correct": 6,
+        "n": 10,
+        "accuracy": 0.6,
+        "learned_this_round": 4
+      },
+      {
+        "round": 8,
+        "correct": 6,
+        "n": 10,
+        "accuracy": 0.6,
+        "learned_this_round": 4
+      },
+      {
+        "round": 9,
+        "correct": 6,
+        "n": 10,
+        "accuracy": 0.6,
+        "learned_this_round": 4
+      },
+      {
+        "round": 10,
+        "correct": 6,
+        "n": 10,
+        "accuracy": 0.6,
+        "learned_this_round": 4
+      }
+    ],
+    "fixed_in_one_round": [
+      "What is the color of the sky?",
+      "What is the square root of 64?",
+      "What is the chemical formula for water?"
+    ],
+    "correct_from_start": [
+      "What is the capital of France?",
+      "What is the capital of Japan?",
+      "Who is the author of Harry Potter?"
+    ],
+    "never_fixed": [
+      "What is 5 + 7?",
+      "Who wrote Romeo and Juliet?",
+      "What is the boiling point of water?",
+      "What is 10 times 10?"
+    ],
+    "note": "same curve as the manual run, not the same questions fixed - deterministic decoding, but a different harness (fresh store, 32-token budget). The shape replicates: one round of real-time learning, then a stable plateau, zero regressions."
+  },
+  "transcript": [
+    {
+      "prompt": "What is the capital of France?",
+      "response": "\n\nThe capital of France is Paris.\n\nThe capital of France is Paris.\n\n",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 5 + 7?",
+      "response": "\n\n5 + 7 is the number of times you can use the word \"5\" in a",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "Who wrote Romeo and Juliet?",
+      "response": "\n\nI don't know. I think it's a bit of a stretch to say that it",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the color of the sky?",
+      "response": "\n\nThe sky is a beautiful color. It is a beautiful color because it is a beautiful color",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the boiling point of water?",
+      "response": "\n\nThe boiling point of water is the point at which the water boils. The boiling point of",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the capital of Japan?",
+      "response": "\n\nKATY: I think it's the capital of Japan.\n\nKATY",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "Who is the author of Harry Potter?",
+      "response": "\n\nHarry Potter is a fictional character created by J.K. Rowling. He is a fictional",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 10 times 10?",
+      "response": "\n\nThe answer is 10 times 10.\n\nThe answer is 10 times 10.\n\n",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the square root of 64?",
+      "response": "\n\nKATAKA: The square root of 64 is the number of digits in the number",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the chemical formula for water?",
+      "response": "\n\nThe chemical formula for water is:\n\nWater is a chemical compound that is produced by",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the capital of France?",
+      "response": "\n\nJONATHAN BERGER: The capital of France is Paris.\n\nJ",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 5 + 7?",
+      "response": "\n\n12 | What is 5 + 7?\n\n12 | What is 5 + 7?",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who wrote Romeo and Juliet?",
+      "response": "\n\nROBERT SIEGEL, HOST:\n\nThis is FRESH AIR.",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the color of the sky?",
+      "response": "\n\nA: The sky is blue.\n\nB: The sky is blue.\n\n",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the boiling point of water?",
+      "response": "\n\nA: The boiling point of water is the temperature at which the water boils. The boiling",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the capital of Japan?",
+      "response": "\n\nKATYOSHI: The capital of Japan is Tokyo.\n\nKATY",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who is the author of Harry Potter?",
+      "response": "\n\nHarry Potter is a fictional character created by J.K. Rowling. He is a fictional",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 10 times 10?",
+      "response": "\n\nA: 10 times 10 is the number of times you can use the word \"10\"",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the square root of 64?",
+      "response": "\n\n: 8 | What is the square root of 64? [: 8 ]\n\n:",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the chemical formula for water?",
+      "response": "\n\nH2O | What is the chemical formula for water?\n\nH2O |",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the capital of France?",
+      "response": "\n\nJONATHAN BERGER: The capital of France is Paris.\n\nJ",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 5 + 7?",
+      "response": "\n\n12 | What is 5 + 7?\n\n12 | What is 5 + 7?",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who wrote Romeo and Juliet?",
+      "response": "\n\nROBERT SIEGEL, HOST:\n\nThis is FRESH AIR.",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the color of the sky?",
+      "response": "\n\nA: The sky is blue.\n\nB: The sky is blue.\n\n",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the boiling point of water?",
+      "response": "\n\nA: The boiling point of water is the temperature at which the water boils. The boiling",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the capital of Japan?",
+      "response": "\n\nKATYOSHI: The capital of Japan is Tokyo.\n\nKATY",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who is the author of Harry Potter?",
+      "response": "\n\nHarry Potter is a fictional character created by J.K. Rowling. He is a fictional",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 10 times 10?",
+      "response": "\n\nA: 10 times 10 is the number of times you can use the word \"10\"",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the square root of 64?",
+      "response": "\n\n: 8 | What is the square root of 64? [: 8 ]\n\n:",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the chemical formula for water?",
+      "response": "\n\nH2O | What is the chemical formula for water?\n\nH2O |",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the capital of France?",
+      "response": "\n\nJONATHAN BERGER: The capital of France is Paris.\n\nJ",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 5 + 7?",
+      "response": "\n\n12 | What is 5 + 7?\n\n12 | What is 5 + 7?",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who wrote Romeo and Juliet?",
+      "response": "\n\nROBERT SIEGEL, HOST:\n\nThis is FRESH AIR.",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the color of the sky?",
+      "response": "\n\nA: The sky is blue.\n\nB: The sky is blue.\n\n",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the boiling point of water?",
+      "response": "\n\nA: The boiling point of water is the temperature at which the water boils. The boiling",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the capital of Japan?",
+      "response": "\n\nKATYOSHI: The capital of Japan is Tokyo.\n\nKATY",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who is the author of Harry Potter?",
+      "response": "\n\nHarry Potter is a fictional character created by J.K. Rowling. He is a fictional",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 10 times 10?",
+      "response": "\n\nA: 10 times 10 is the number of times you can use the word \"10\"",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the square root of 64?",
+      "response": "\n\n: 8 | What is the square root of 64? [: 8 ]\n\n:",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the chemical formula for water?",
+      "response": "\n\nH2O | What is the chemical formula for water?\n\nH2O |",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the capital of France?",
+      "response": "\n\nJONATHAN BERGER: The capital of France is Paris.\n\nJ",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 5 + 7?",
+      "response": "\n\n12 | What is 5 + 7?\n\n12 | What is 5 + 7?",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who wrote Romeo and Juliet?",
+      "response": "\n\nROBERT SIEGEL, HOST:\n\nThis is FRESH AIR.",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the color of the sky?",
+      "response": "\n\nA: The sky is blue.\n\nB: The sky is blue.\n\n",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the boiling point of water?",
+      "response": "\n\nA: The boiling point of water is the temperature at which the water boils. The boiling",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the capital of Japan?",
+      "response": "\n\nKATYOSHI: The capital of Japan is Tokyo.\n\nKATY",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who is the author of Harry Potter?",
+      "response": "\n\nHarry Potter is a fictional character created by J.K. Rowling. He is a fictional",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 10 times 10?",
+      "response": "\n\nA: 10 times 10 is the number of times you can use the word \"10\"",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the square root of 64?",
+      "response": "\n\n: 8 | What is the square root of 64? [: 8 ]\n\n:",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the chemical formula for water?",
+      "response": "\n\nH2O | What is the chemical formula for water?\n\nH2O |",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the capital of France?",
+      "response": "\n\nJONATHAN BERGER: The capital of France is Paris.\n\nJ",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 5 + 7?",
+      "response": "\n\n12 | What is 5 + 7?\n\n12 | What is 5 + 7?",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who wrote Romeo and Juliet?",
+      "response": "\n\nROBERT SIEGEL, HOST:\n\nThis is FRESH AIR.",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the color of the sky?",
+      "response": "\n\nA: The sky is blue.\n\nB: The sky is blue.\n\n",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the boiling point of water?",
+      "response": "\n\nA: The boiling point of water is the temperature at which the water boils. The boiling",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the capital of Japan?",
+      "response": "\n\nKATYOSHI: The capital of Japan is Tokyo.\n\nKATY",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who is the author of Harry Potter?",
+      "response": "\n\nHarry Potter is a fictional character created by J.K. Rowling. He is a fictional",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 10 times 10?",
+      "response": "\n\nA: 10 times 10 is the number of times you can use the word \"10\"",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the square root of 64?",
+      "response": "\n\n: 8 | What is the square root of 64? [: 8 ]\n\n:",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the chemical formula for water?",
+      "response": "\n\nH2O | What is the chemical formula for water?\n\nH2O |",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the capital of France?",
+      "response": "\n\nJONATHAN BERGER: The capital of France is Paris.\n\nJ",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 5 + 7?",
+      "response": "\n\n12 | What is 5 + 7?\n\n12 | What is 5 + 7?",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who wrote Romeo and Juliet?",
+      "response": "\n\nROBERT SIEGEL, HOST:\n\nThis is FRESH AIR.",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the color of the sky?",
+      "response": "\n\nA: The sky is blue.\n\nB: The sky is blue.\n\n",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the boiling point of water?",
+      "response": "\n\nA: The boiling point of water is the temperature at which the water boils. The boiling",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the capital of Japan?",
+      "response": "\n\nKATYOSHI: The capital of Japan is Tokyo.\n\nKATY",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who is the author of Harry Potter?",
+      "response": "\n\nHarry Potter is a fictional character created by J.K. Rowling. He is a fictional",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 10 times 10?",
+      "response": "\n\nA: 10 times 10 is the number of times you can use the word \"10\"",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the square root of 64?",
+      "response": "\n\n: 8 | What is the square root of 64? [: 8 ]\n\n:",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the chemical formula for water?",
+      "response": "\n\nH2O | What is the chemical formula for water?\n\nH2O |",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the capital of France?",
+      "response": "\n\nJONATHAN BERGER: The capital of France is Paris.\n\nJ",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 5 + 7?",
+      "response": "\n\n12 | What is 5 + 7?\n\n12 | What is 5 + 7?",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who wrote Romeo and Juliet?",
+      "response": "\n\nROBERT SIEGEL, HOST:\n\nThis is FRESH AIR.",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the color of the sky?",
+      "response": "\n\nA: The sky is blue.\n\nB: The sky is blue.\n\n",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the boiling point of water?",
+      "response": "\n\nA: The boiling point of water is the temperature at which the water boils. The boiling",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the capital of Japan?",
+      "response": "\n\nKATYOSHI: The capital of Japan is Tokyo.\n\nKATY",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who is the author of Harry Potter?",
+      "response": "\n\nHarry Potter is a fictional character created by J.K. Rowling. He is a fictional",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 10 times 10?",
+      "response": "\n\nA: 10 times 10 is the number of times you can use the word \"10\"",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the square root of 64?",
+      "response": "\n\n: 8 | What is the square root of 64? [: 8 ]\n\n:",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the chemical formula for water?",
+      "response": "\n\nH2O | What is the chemical formula for water?\n\nH2O |",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the capital of France?",
+      "response": "\n\nJONATHAN BERGER: The capital of France is Paris.\n\nJ",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 5 + 7?",
+      "response": "\n\n12 | What is 5 + 7?\n\n12 | What is 5 + 7?",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who wrote Romeo and Juliet?",
+      "response": "\n\nROBERT SIEGEL, HOST:\n\nThis is FRESH AIR.",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the color of the sky?",
+      "response": "\n\nA: The sky is blue.\n\nB: The sky is blue.\n\n",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the boiling point of water?",
+      "response": "\n\nA: The boiling point of water is the temperature at which the water boils. The boiling",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the capital of Japan?",
+      "response": "\n\nKATYOSHI: The capital of Japan is Tokyo.\n\nKATY",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who is the author of Harry Potter?",
+      "response": "\n\nHarry Potter is a fictional character created by J.K. Rowling. He is a fictional",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 10 times 10?",
+      "response": "\n\nA: 10 times 10 is the number of times you can use the word \"10\"",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the square root of 64?",
+      "response": "\n\n: 8 | What is the square root of 64? [: 8 ]\n\n:",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the chemical formula for water?",
+      "response": "\n\nH2O | What is the chemical formula for water?\n\nH2O |",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the capital of France?",
+      "response": "\n\nJONATHAN BERGER: The capital of France is Paris.\n\nJ",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 5 + 7?",
+      "response": "\n\n12 | What is 5 + 7?\n\n12 | What is 5 + 7?",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who wrote Romeo and Juliet?",
+      "response": "\n\nROBERT SIEGEL, HOST:\n\nThis is FRESH AIR.",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the color of the sky?",
+      "response": "\n\nA: The sky is blue.\n\nB: The sky is blue.\n\n",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the boiling point of water?",
+      "response": "\n\nA: The boiling point of water is the temperature at which the water boils. The boiling",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the capital of Japan?",
+      "response": "\n\nKATYOSHI: The capital of Japan is Tokyo.\n\nKATY",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "Who is the author of Harry Potter?",
+      "response": "\n\nHarry Potter is a fictional character created by J.K. Rowling. He is a fictional",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is 10 times 10?",
+      "response": "\n\nA: 10 times 10 is the number of times you can use the word \"10\"",
+      "correct": false,
+      "action": "learned_in_realtime"
+    },
+    {
+      "prompt": "What is the square root of 64?",
+      "response": "\n\n: 8 | What is the square root of 64? [: 8 ]\n\n:",
+      "correct": true,
+      "action": null
+    },
+    {
+      "prompt": "What is the chemical formula for water?",
+      "response": "\n\nH2O | What is the chemical formula for water?\n\nH2O |",
+      "correct": true,
+      "action": null
+    }
+  ]
+}

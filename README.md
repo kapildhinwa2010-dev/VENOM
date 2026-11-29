@@ -633,6 +633,30 @@ injected context, the semantic embedder knows morphology rather than meaning,
 and the multi-model picture (smaller models) is unchanged or worse — see the
 gate table.
 
+## Real-time learning loop — a manual run, replayed
+
+A manual interactive session (owner-run, GPT-2 + VENOM) asked 10 mundane
+questions in 10 rounds; after every WRONG answer the fact was learned into
+memory in real time (`learned_in_realtime`) — no weights changed, the fact
+just became a memory-bank entry that the reflex injects next round:
+
+| Run | Round 1 | Round 2+ (stable) | Fixed in one round | Never fixed |
+|---|---|---|---|---|
+| Manual session (transcript in `e9_realtime_learning.json`) | **20%** (2/10) | **70%** (7/10), 9 rounds, **zero regressions** | 5+7→12, sky→blue, Japan→Tokyo, √64→8, water→H2O | Romeo & Juliet, boiling point, 10×10 |
+| Replay (`experiments/e9_realtime_loop.py --model gpt2 --rounds 10`) | **30%** (3/10) | **60%** (6/10), stable | sky→blue, √64→8, water→H2O | 5+7, Romeo & Juliet, boiling point, 10×10 |
+
+Both runs show the same shape: one round of real-time learning, then a
+stable plateau, and **not one correct answer ever flipped back to wrong**.
+
+What this does NOT show: correctness is substring matching, the manual run
+had no neutral-memory control, and the never-fixed questions are the loop's
+real limit — the fact was learned every round, but the host kept ignoring
+the injected context for them. Learning into memory is only as good as the
+host's willingness to read what is injected.
+
+Full transcript (verbatim), per-question outcomes and the replay are in
+[`e9_realtime_learning.json`](e9_realtime_learning.json).
+
 ## The plan's exit gates — measured
 
 Run them yourself:
