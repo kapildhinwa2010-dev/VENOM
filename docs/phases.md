@@ -9,6 +9,7 @@
 | 2C | 0.9.0 | reasoning + learning | uncertainty-triggered thinking, best-of-N voting, layer loops (TMU DLR-IA), steering, fast weights, sleep-time LoRA, mistake reflex, semantic search |
 | D | 0.10.0 | durability + docs | encrypted vaults, migration tool, cross-session peers, delta sync, CLI autocomplete, docs site |
 | E | 0.11.0 | semantic reflex + gate artifact | semantic trigger fallback (recall 57.9%→86.8%), semantic fallback in `venom.recall`/`venom batch`, neutral-control fix, 32-token bench budget, tool-call precision gate (95.7%), `e8_gates.json` artifact |
+| F | 0.12.0 | full sibling surfaces | fluidtech + TMU wired COMPLETELY: 20/20 fluidtech capabilities + 17/17 TMU capabilities as measured capability registries (`fluidtech_full`, `tmu_full`), 14 plugin tools, `tests/test_full_integrations.py`, `e10_full_integrations.json` artifact |
 
 Design sources for 2C: the **TMU** repo (DLR-IA looping) and
 **ComplexityRouter** (complexity scoring), read and re-implemented

@@ -7,7 +7,7 @@ verified surgery - without changing a single weight.
 
 ```bash
 pip install -e .
-pytest -q                        # 371 tests; most need no torch and no network
+pytest -q                        # 392 tests; most need no torch and no network
 venom serve                      # MCP stdio server
 venom attach --model gpt2        # attach, generate, detach, verify bit-exactness
 ```
