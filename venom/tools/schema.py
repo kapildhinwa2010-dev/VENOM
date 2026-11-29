@@ -14,6 +14,9 @@ restore / report).
                   venom.forget, venom.snapshot, venom.restore, venom.report
     Tier 2 tools  venom.recall, venom.remember, venom.time_now,
                   venom.verify, venom.forget
+
+v0.7.1 adds venom.explain (why the reflex rewrote the last prompt) and
+venom.compare (verify two candidate answers against memory, side by side).
 """
 from __future__ import annotations
 
@@ -47,6 +50,17 @@ P0_TOOLS = [
            "threshold": {"type": "number", "default": 0.5},
            "limit": {"type": "integer", "default": 5}},
           ["query"]),
+    _tool("venom.explain",
+          "Why did the last prompt look the way it did? Returns the injector's "
+          "last decision - triggers that fired (ranked), recalls, whether and "
+          "why the prompt was rewritten - plus running injection stats. "
+          "Read-only.", {}),
+    _tool("venom.compare",
+          "Check two candidate answers against stored memory, side by side. "
+          "Each answer is verified independently (verified / contradicted / "
+          "unknown); no winner is invented when memory cannot separate them.",
+          {"answer_a": {"type": "string"}, "answer_b": {"type": "string"}},
+          ["answer_a", "answer_b"]),
     _tool("venom.health",
           "Full diagnostics: memory health, call budget, persistence status, "
           "which sensors are live, and which optional dependencies exist. "
@@ -152,6 +166,9 @@ STATE_TOOLS = [
 # The full Tier-1 surface.
 ALL_TOOLS = (P0_TOOLS + SELF_READ_TOOLS + INTERVENTION_TOOLS
              + SURGERY_TOOLS + STATE_TOOLS)
+
+#: The names a plugin tool is forbidden to shadow (see tools/plugins.py).
+KNOWN_BUILTINS = frozenset(t["name"] for t in ALL_TOOLS)
 
 # Tier-2 surface (API-only hosts: no access to the host's internals).
 TIER2_TOOLS = [

@@ -66,6 +66,10 @@ class VenomConfig:
     # runtime consults the live probe before injecting; without a probe the
     # reflex never injects (the memory stays available as a tool).
     inject_only_uncertain: bool = False
+    # v0.7.1: context window budget (#24) - a character-level cap on the
+    # injected prefix plus the prompt. 0 = off. Characters approximate
+    # tokens; the budget is a conservative bound, not a tokenizer.
+    context_budget_chars: int = 0
     # Bounded self-edit is OFF unless a host explicitly wires a DialManager.
     enable_dials: bool = False
     max_delta: float = 0.1
@@ -118,6 +122,10 @@ class VenomRuntime:
             margin_threshold=self.config.margin_threshold,
             max_ngram=self.config.max_ngram,
         )
+        budget = None
+        if self.config.context_budget_chars:
+            from venom.reflex.context_budget import ContextBudget
+            budget = ContextBudget(self.config.context_budget_chars)
         self.injector = Injector(
             self.store,
             reflex=self.reflex,
@@ -127,6 +135,7 @@ class VenomRuntime:
             max_injections_per_window=self.config.max_injections_per_window,
             injection_window=self.config.injection_window,
             inject_only_uncertain=self.config.inject_only_uncertain,
+            context_budget=budget,
         )
         self.telemetry: Dict[str, Any] = {
             "answers": 0,
@@ -146,11 +155,14 @@ class VenomRuntime:
         self.rollback = None
         self.pruner = None
         self.verifier = None
+        # v0.7.1: host-registered plugin tools (#96). Stays None unless a
+        # host creates a registry and passes it to bind_host.
+        self.plugins = None
 
     # -------------------------------------------------------- host wiring
     def bind_host(self, *, probe=None, taps_provider=None, norm=None,
                   lm_head=None, tokenizer=None, dials=None, rollback=None,
-                  pruner=None, verifier=None) -> "VenomRuntime":
+                  pruner=None, verifier=None, plugins=None) -> "VenomRuntime":
         """Give the runtime access to a host's internals.
 
         A probe that is not attached yet is attached here - the host owns the
@@ -170,7 +182,8 @@ class VenomRuntime:
         self.rollback = rollback
         self.pruner = pruner
         self.verifier = verifier
-        return self
+        if plugins is not None:
+            self.plugins = plugins
         return self
 
     def taps(self) -> Dict[str, Any]:
@@ -217,6 +230,8 @@ class VenomRuntime:
             report_fn=self.report,
             pruner=self.pruner,
             verifier=self.verifier,
+            injector=self.injector,
+            plugins=self.plugins,
         )
 
     def call_tool(self, name: str, args: Dict[str, Any]) -> dict:

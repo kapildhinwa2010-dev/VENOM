@@ -1,4 +1,4 @@
-# 🐍 THE VENOM-PARASITE — v0.7.0
+# 🐍 THE VENOM-PARASITE — v0.7.1
 
 **A plug-in layer for any AI.** Training-free middleware that gives a model
 memory, a clock, and read-access to its own forward pass — without changing
@@ -19,8 +19,9 @@ measured, bounded, and reversible.
 
 ## The tool surface (v0.3.0)
 
-Twenty tools: the fourteen the plan's TABLE 4 asked for, the state
-controls, and (v0.7.0) `venom.search` + `venom.health`:
+Twenty-two tools: the fourteen the plan's TABLE 4 asked for, the state
+controls, (v0.7.0) `venom.search` + `venom.health`, and (v0.7.1)
+`venom.explain` + `venom.compare`:
 
 | Tool | Tier | What it does |
 |---|---|---|
@@ -40,6 +41,8 @@ controls, and (v0.7.0) `venom.search` + `venom.health`:
 | `venom.report()` | 1+2 | A one-line human-readable state report. |
 | `venom.search(query, threshold)` | 1+2 | Token-overlap search over the memory keys, for when the exact key is unknown. Word overlap, NOT embeddings; every result carries its score. |
 | `venom.health()` | 1+2 | Full diagnostics: memory, budget, persistence, which sensors are live, which deps exist. Read-only. |
+| `venom.explain()` | 1+2 | Why did the last prompt look the way it did? The injector's last decision verbatim - triggers ranked, recalls, rewrite reason - plus stats. Read-only. |
+| `venom.compare(a, b)` | 1+2 | Two candidate answers verified against memory side by side. Ties are reported as ties; no winner is invented. |
 
 **Tier 1** = open-weight hosts (everything) · **Tier 2** = API-only hosts
 (memory + verify + state). The proxy serves Tier 2 by default, because an API
@@ -185,7 +188,7 @@ venom tools                         # print the MCP schemas
 
 | | |
 |---|---|
-| Test suite | ✅ **265/265 pass** (core + universal + tools + dials + prune + integrations + batch + Phase A) |
+| Test suite | ✅ **303/303 pass** (core + universal + tools + dials + prune + integrations + batch + Phases A and B) |
 | **Architecture sweep** | ✅ **22 of 30** models discovered across **18 distinct families** — every failure was an access problem (gated/renamed repo), **zero discovery failures** |
 | **Sibling-repo integration** | ✅ **23 sibling repos** wired as optional adapters; VENOM still runs with none installed |
 | **Bit-exact attach → detach on real models** | ✅ **GPT-2 124M, Qwen2.5-0.5B-Instruct, SmolLM2-135M-Instruct** — `bit_exact_during=true`, `bit_exact_after_detach=true`, identical logits hash |
@@ -344,7 +347,7 @@ based on published results.
 
 ```bash
 pip install -e ".[dev]"          # core, zero dependencies
-pytest -q                        # 265 tests; most need no torch and no network
+pytest -q                        # 303 tests; most need no torch and no network
 
 pip install -e ".[torch]"        # + torch, transformers, numpy
 pip install -e ".[dev,torch]"
@@ -489,6 +492,33 @@ its honest limits:
 MLPs with no memory logic to call. Integrating them would have been a lie, so
 their features are implemented natively here instead, and this note is the
 receipt. `DenseTap` is the one Phase-A sibling with real, verified logic.
+
+## Phase B (v0.7.1) — advanced memory, ranked reflex, self-explanation
+
+The plan's second phase, same contract — one feature at a time, every limit
+stated:
+
+| # | Feature | What it actually is |
+|---|---|---|
+| 3 | **Causal chains** | `store.link(key, next_key)` + `store.chain(key, max_hops)` — caller-declared edges between stored facts, walked on demand. The store refuses to link facts it does not hold and never infers a link; a cycle is cut, not followed. Retrieval, not inference. |
+| 4 | **Content-addressable recall** | `store.recall_content(value)` — find a fact by its exact value (sha256 digest match), key optional. A hit is certain; a miss proves nothing about similarity, because paraphrases miss. |
+| 5* | **Integrity-checked persistence** | The persisted blob carries a sha256 checksum over its memory array. A mismatch QUARANTINES the file — nothing is loaded, `stats()` reports `quarantined: true`. This is DETECTION, not error correction: no ECC/Reed-Solomon code is implemented, and the docstring says so. |
+| 7 | **Fact confidence + source** | `remember(..., confidence=0..1, source="...")` — caller-supplied metadata, stored verbatim and returned on recall. The store never re-weights facts on its own. |
+| 11 | **Eviction policy plugins** | `MemoryStore(policy=...)`: `tier` (default), `lru`, `fifo`, `lfu`, `ttl`, plus `register_eviction_policy(name, fn)` for custom ones. TTL entries also expire at recall time (abstain, then removed). A policy that raises falls back to LRU — eviction must never take the host down. |
+| 22 | **Trigger priority queue** | `Reflex.triggers(text)` returns EVERY firing trigger, ranked (`memory_hit` outranks `low_margin` by default, caller-overridable). The injector reports the full ranked list with every decision. |
+| 24 | **Context window budget** | `Injector(context_budget=ContextBudget(max_chars))` — drops the lowest-priority recalls until (prefix + prompt) fits; if even one recall cannot fit, injects nothing rather than truncate the question. CHARACTERS, not tokens — a conservative bound, not a tokenizer. |
+| 37 | **Entropy heatmap** | `venom.sensors.heatmap.entropy_heatmap(taps, norm, lm_head)` — per-layer logit-lens softmax entropy (nats) over the full vocabulary, rendered as an ASCII heatmap. Describes how spread out each readout is; NOT a hallucination score. |
+| 38 | **Layer anomaly detection** | `venom.sensors.anomaly.detect_layer_anomalies(taps)` — z-scored hidden-state L2 norms across layers. The plan asked for ATTENTION anomaly detection; the bus captures hidden states, not attention weights, so this is the honest version and says so. With few layers \|z\| is mathematically bounded — the detector is honest, not weak. |
+| 57 | **Attention-head surgery** | `venom.surgeon.heads`: `head_layout` (structural weight norms per head — NOT usage) and `zero_heads` / `restore_heads` (shape-preserving, explicit backup). GPT2-style q\|k\|v packing only. Does NOT run the FFN drift gate — the caller verifies on a held-out set before accepting. |
+| 77 | **`venom.explain`** | The injector's last decision verbatim — including a decision not to act — plus the running stats. Degrades honestly when no injector is wired. |
+| 78 | **`venom.compare`** | Two answers verified against memory side by side; a tie is reported as a tie, never a coin-flip winner. |
+| 86 | **REST API server** | `venom.shell.rest.serve()` — stdlib-only HTTP over the same tool handlers. Binds to 127.0.0.1 ONLY; any other address raises at construction (no auth exists, so the network is not invited). |
+| 96 | **Plugin system** | `PluginRegistry.register_tool(name, schema, fn)` — third-party tools with the same budget and exception guards as built-ins. A plugin CANNOT shadow a built-in: `register_tool("venom.recall", ...)` is refused. |
+
+\* Feature #5 of the plan was "ECC-protected persistence (Reed-Solomon)". A
+real ECC implementation that was not tested against injected bit errors would
+be a claim without a measurement — so what shipped is checksum-based
+detection with quarantine, labeled as exactly that.
 
 ## The plan's exit gates — measured
 
