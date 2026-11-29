@@ -1,4 +1,4 @@
-# 🐍 THE VENOM-PARASITE — v0.6.2
+# 🐍 THE VENOM-PARASITE — v0.7.0
 
 **A plug-in layer for any AI.** Training-free middleware that gives a model
 memory, a clock, and read-access to its own forward pass — without changing
@@ -19,7 +19,8 @@ measured, bounded, and reversible.
 
 ## The tool surface (v0.3.0)
 
-All fourteen tools the plan's TABLE 4 asked for, plus state control:
+Twenty tools: the fourteen the plan's TABLE 4 asked for, the state
+controls, and (v0.7.0) `venom.search` + `venom.health`:
 
 | Tool | Tier | What it does |
 |---|---|---|
@@ -37,6 +38,8 @@ All fourteen tools the plan's TABLE 4 asked for, plus state control:
 | `venom.snapshot(tag)` | 1+2 | Take a rollback snapshot. |
 | `venom.restore(id)` | 1+2 | Restore a snapshot. |
 | `venom.report()` | 1+2 | A one-line human-readable state report. |
+| `venom.search(query, threshold)` | 1+2 | Token-overlap search over the memory keys, for when the exact key is unknown. Word overlap, NOT embeddings; every result carries its score. |
+| `venom.health()` | 1+2 | Full diagnostics: memory, budget, persistence, which sensors are live, which deps exist. Read-only. |
 
 **Tier 1** = open-weight hosts (everything) · **Tier 2** = API-only hosts
 (memory + verify + state). The proxy serves Tier 2 by default, because an API
@@ -182,9 +185,9 @@ venom tools                         # print the MCP schemas
 
 | | |
 |---|---|
-| Test suite | ✅ **233/233 pass** (core + universal + tools + dials + prune + integrations + batch) |
+| Test suite | ✅ **265/265 pass** (core + universal + tools + dials + prune + integrations + batch + Phase A) |
 | **Architecture sweep** | ✅ **22 of 30** models discovered across **18 distinct families** — every failure was an access problem (gated/renamed repo), **zero discovery failures** |
-| **Sibling-repo integration** | ✅ **22 sibling repos** wired as optional adapters; VENOM still runs with none installed |
+| **Sibling-repo integration** | ✅ **23 sibling repos** wired as optional adapters; VENOM still runs with none installed |
 | **Bit-exact attach → detach on real models** | ✅ **GPT-2 124M, Qwen2.5-0.5B-Instruct, SmolLM2-135M-Instruct** — `bit_exact_during=true`, `bit_exact_after_detach=true`, identical logits hash |
 | Architecture discovery | ✅ **no hardcoded paths** — blocks/head/norm found by walking the module graph; `confidence` reported |
 | MCP stdio server | ✅ JSON-RPC 2.0 conformance tested (notification vs request, id preservation, error codes) |
@@ -235,8 +238,8 @@ $ venom fingerprint --model gpt2
 
 ```
 venom/
-├── integrations/        ★ 22 sibling repos as optional adapters
-│   │                      (incl. RULE-FORAGER rule mining + LLM-EQUATION curve distiller)
+├── integrations/        ★ 23 sibling repos as optional adapters
+│   │                      (incl. RULE-FORAGER, LLM-EQUATION, DenseTap)
 ├── core/
 │   ├── discovery.py     ★ universal architecture discovery (no hardcoded paths)
 │   ├── runtime.py       ★ the framework-agnostic core (VenomRuntime)
@@ -341,7 +344,7 @@ based on published results.
 
 ```bash
 pip install -e ".[dev]"          # core, zero dependencies
-pytest -q                        # 233 tests; most need no torch and no network
+pytest -q                        # 265 tests; most need no torch and no network
 
 pip install -e ".[torch]"        # + torch, transformers, numpy
 pip install -e ".[dev,torch]"
@@ -460,6 +463,33 @@ doing real work. A pipeline that trusted redundancy alone would have flagged
 would have walked into, and it is why the ladder treats redundancy as
 `FLAG_LAYER` (report-only) rather than as a licence to cut.
 
+## Phase A (v0.7.0) — memory, reflex, tools, surgery safety
+
+The 100-feature plan's first phase, built one feature at a time, each with
+its honest limits:
+
+| # | Feature | What it actually is |
+|---|---|---|
+| 1 | **Memory tiers** | `remember(key, value, tier=hot/warm/cold)`. A tier is an eviction priority (cold evicted first, hot last); a hit promotes one tier up. Not a correctness claim. |
+| 2 | **Temporal metadata** | Every write records a timestamp; every hit reports `age_s`; stats report the tier counts and the oldest entry. Nothing expires on its own. |
+| 8 | **Namespace isolation** | `VenomConfig(namespace="tenant-a")`. Keys are prefixed, and a namespaced store loading a shared persistence file sees only its own prefix. Two agents, one file, no leaks. |
+| 16 | **Fuzzy recall + threshold** | `MemoryStore.search(query, threshold)` — overlap coefficient between the query's words and each key. Explicitly word overlap, NOT embeddings; scores returned with every result. |
+| 21/23 | **Adaptive margin threshold** | `venom.reflex.calibrate.calibrate(model, tok, prompts)` measures the host's margin distribution and suggests a percentile-based `low_margin` threshold. The default 0.15 was a guess; this replaces the guess with a measurement. |
+| 28 | **Uncertainty-gated injection** | `inject_only_uncertain=True` — the runtime consults the live probe and injects only on a measured `is_uncertain`. Without a probe, the reflex never injects (the memory stays available as a tool). |
+| 32 | **Injection rate limiting** | `max_injections_per_window` / `injection_window` — a reflex that rewrites every prompt is a config choice now, not a fate. 0 = unlimited, the old behaviour. |
+| 36 | **DenseTap adapter** | Builds the sibling's reference model in both modes, measures the parameter overhead (L(L+1)/2−1 scalars, verified exact) and its own reduction invariant (dense with one-hot-last taps ≡ seq). A feasibility probe for a future bus mode — no accuracy claim is made or reproduced. |
+| 64/71 | **Pre-flight safety check** | `venom.surgeon.pipeline.preflight(...)` — held-out disjointness and size, the touched-unit fraction (capped), and a `safety_score` that is simply the fraction of units left untouched. `auto_surgery` runs it before the apply stage; an unsafe plan is reported, not applied. It measures the plan, not the outcome. |
+| 70 | **Held-out auto-split** | An empty held-out set is auto-split from the tail of the calibration prompts — disjoint by construction, deterministic, and reported. With < 5 prompts it refuses rather than fake a holdout. |
+| 76 | **`venom.search`** | The search above, as an MCP tool (Tier 1+2). |
+| 79 | **`venom.health`** | Diagnostics as an MCP tool: memory health, budget, persistence file status, live sensors, available deps. Read-only. |
+| 97 | **TOML config** | `VenomConfig.from_toml("venom.toml")` — a `[venom]` table builds the config; unknown keys are rejected loudly, not silently ignored. |
+
+**Why the sibling repos were not imported:** the plan's `HierarchicalMemory`,
+`TemporalMemory` and `ECC-Memory` are template stubs — three identical dummy
+MLPs with no memory logic to call. Integrating them would have been a lie, so
+their features are implemented natively here instead, and this note is the
+receipt. `DenseTap` is the one Phase-A sibling with real, verified logic.
+
 ## The plan's exit gates — measured
 
 Run them yourself:
@@ -507,7 +537,7 @@ venom --help
 ```
 
 `pyproject.toml` ships a `venom` console script, an optional `torch` extra
-and an optional `integrations` extra (the 22 sibling repos).
+and an optional `integrations` extra (the 23 sibling repos).
 
 ## License
 

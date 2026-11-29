@@ -21,8 +21,9 @@ def _handlers(**kw):
 # ------------------------------------------------------------------- surface
 def test_the_full_tool_surface_exists():
     names = [t["name"] for t in ALL_TOOLS]
-    assert len(names) == 18
+    assert len(names) == 20
     for expected in ("venom.recall", "venom.remember", "venom.time_now",
+                     "venom.search", "venom.health",
                      "venom.uncertainty", "venom.check_myself", "venom.why",
                      "venom.where", "venom.dial", "venom.audit",
                      "venom.verify", "venom.forget", "venom.snapshot",

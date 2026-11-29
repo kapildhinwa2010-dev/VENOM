@@ -112,6 +112,49 @@ class ToolHandlers:
         out = self.store.delete(args.get("key", ""))
         return out
 
+    def _t_search(self, args):
+        """Token-overlap search over the memory keys (NOT semantic search)."""
+        return self.store.search(
+            args.get("query", ""),
+            threshold=float(args.get("threshold", 0.5)),
+            limit=int(args.get("limit", 5)),
+        )
+
+    def _t_health(self, args):
+        """Full diagnostics, read-only. Every check reports its own status;
+        nothing here is a guarantee, only the current measured state."""
+        import importlib.util
+        import os
+
+        def dep(name):
+            try:
+                return importlib.util.find_spec(name) is not None
+            except Exception:  # noqa: BLE001 - a broken install must not kill health
+                return False
+
+        persist = getattr(self.store, "persist_path", None)
+        health = {
+            "ok": True,
+            "memory": self.store.stats(),
+            "budget": self.budget.state(),
+            "host": {
+                "model_attached": self.model is not None,
+                "probe_live": self.probe is not None and
+                              bool(getattr(self.probe, "attached", False)),
+                "dials_wired": self.dials is not None,
+                "rollback_wired": self.rollback is not None,
+                "taps_layers": len(self.taps or {}),
+            },
+            "persistence": {
+                "path": persist,
+                "file_exists": bool(persist) and os.path.exists(persist),
+            },
+            "dependencies": {"torch": dep("torch"),
+                             "transformers": dep("transformers"),
+                             "numpy": dep("numpy")},
+        }
+        return health
+
     def _t_verify(self, args):
         """Check an answer against stored memory.
 

@@ -27,6 +27,44 @@ class Reflex:
         self.margin_threshold = margin_threshold
         self.max_ngram = max_ngram
 
+    def set_margin_threshold(self, threshold: float) -> dict:
+        """Replace the fixed margin threshold with a measured one.
+
+        Use :meth:`calibrated_threshold` to derive the value from the host's
+        own margin distribution - a threshold picked without a measurement is
+        a guess, and this module does not guess.
+        """
+        if not 0.0 < threshold < 1.0:
+            return {"ok": False, "error": "threshold_out_of_range",
+                    "threshold": threshold}
+        old = self.margin_threshold
+        self.margin_threshold = threshold
+        return {"ok": True, "old": old, "new": threshold}
+
+    @staticmethod
+    def calibrated_threshold(margins, percentile: float = 25.0) -> dict:
+        """A margin threshold derived from the host's measured margins.
+
+        What it does: given margins (top1 - top2) collected over calibration
+        prompts, suggests the value below which the given percentile of
+        prompts fell. Prompts under that threshold are the unusually
+        uncertain ones - exactly what `low_margin` should fire on.
+
+        What it does NOT prove: that the calibration prompts resemble the
+        traffic the host will actually see. The percentile is a policy the
+        caller picks; the function only computes it honestly.
+        """
+        vals = sorted(float(m) for m in margins if m is not None)
+        if len(vals) < 8:
+            return {"ok": False, "error": "need_at_least_8_margins", "n": len(vals)}
+        idx = (len(vals) - 1) * (percentile / 100.0)
+        lo, hi = int(idx), min(int(idx) + 1, len(vals) - 1)
+        frac = idx - lo
+        value = vals[lo] + (vals[hi] - vals[lo]) * frac
+        return {"ok": True, "n": len(vals), "percentile": percentile,
+                "suggested_threshold": round(value, 6),
+                "min": round(vals[0], 6), "max": round(vals[-1], 6)}
+
     def _candidate_keys(self, text: str):
         words = norm(text).split()
         for n in range(min(self.max_ngram, len(words)), 0, -1):

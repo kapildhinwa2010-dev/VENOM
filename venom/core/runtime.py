@@ -48,17 +48,57 @@ class VenomConfig:
     min_key_words: int = 2
     min_key_chars: int = 6
     session_id: str = "default"
+    # v0.7.0: namespace isolation. Facts live under this prefix, so two
+    # runtimes (two users, two agents) sharing a persistence file cannot
+    # recall each other's keys. Empty = one shared namespace.
+    namespace: str = ""
     # Optional on-disk memory. When set, `venom.remember` with
     # persistent=true writes here and the facts survive a restart.
     persist_path: Optional[str] = None
     # The reflex may rewrite the prompt (memory injection). Set False for hosts
     # that call tools themselves - there the reflex only *advises*.
     inject_memory: bool = True
+    # v0.7.0: injection rate limiting - at most `max_injections_per_window`
+    # injections across any `injection_window` consecutive prompts. 0 = off.
+    max_injections_per_window: int = 0
+    injection_window: int = 10
+    # v0.7.0: inject only when the host is actually uncertain. When True, the
+    # runtime consults the live probe before injecting; without a probe the
+    # reflex never injects (the memory stays available as a tool).
+    inject_only_uncertain: bool = False
     # Bounded self-edit is OFF unless a host explicitly wires a DialManager.
     enable_dials: bool = False
     max_delta: float = 0.1
     max_active_dials: int = 4
     drift_threshold: float = 0.02
+
+    @classmethod
+    def from_toml(cls, path: str) -> "VenomConfig":
+        """Build a config from a TOML file with a [venom] table.
+
+        Unknown keys are reported, not silently dropped - a typo in a config
+        file that quietly does nothing is worse than one that fails loudly.
+        Requires Python 3.11+ (tomllib); on older interpreters install the
+        `tomli` backport.
+        """
+        try:
+            import tomllib  # noqa: F401 - availability probe
+        except ModuleNotFoundError:
+            try:
+                import tomli as tomllib  # type: ignore[no-redef]
+            except ModuleNotFoundError as exc:
+                raise ImportError(
+                    "TOML config needs Python 3.11+ (tomllib) or `pip install tomli`"
+                ) from exc
+        with open(path, "rb") as fh:
+            blob = tomllib.load(fh)
+        table = blob.get("venom", {})
+        known = {f for f in cls.__dataclass_fields__ if f != "persist_path"}
+        known.add("persist_path")
+        unknown = sorted(set(table) - known)
+        if unknown:
+            raise ValueError(f"unknown config keys: {unknown}")
+        return cls(**table)
 
 
 class VenomRuntime:
@@ -70,6 +110,7 @@ class VenomRuntime:
             capacity=self.config.memory_capacity,
             session_id=self.config.session_id,
             persist_path=self.config.persist_path,
+            namespace=self.config.namespace,
         )
         self.budget = Budget(max_calls=self.config.max_calls)
         self.reflex = Reflex(
@@ -83,6 +124,9 @@ class VenomRuntime:
             max_entries=self.config.max_entries,
             min_key_words=self.config.min_key_words,
             min_key_chars=self.config.min_key_chars,
+            max_injections_per_window=self.config.max_injections_per_window,
+            injection_window=self.config.injection_window,
+            inject_only_uncertain=self.config.inject_only_uncertain,
         )
         self.telemetry: Dict[str, Any] = {
             "answers": 0,
@@ -141,6 +185,10 @@ class VenomRuntime:
 
     def recall(self, query: str) -> dict:
         return self.store.recall(query).as_dict()
+
+    def search(self, query: str, threshold: float = 0.5, limit: int = 5) -> dict:
+        """Token-overlap search over the memory keys (see MemoryStore.search)."""
+        return self.store.search(query, threshold=threshold, limit=limit)
 
     # -------------------------------------------------------------- tools
     @staticmethod
@@ -209,10 +257,31 @@ class VenomRuntime:
         """
         if not self.config.inject_memory:
             return text
-        result = self.injector.maybe_inject(text)
+        result = self.injector.maybe_inject(
+            text, uncertain=self._host_uncertain())
         if result["changed"]:
             self.telemetry["injections"] += 1
         return result["injected"]
+
+    def _host_uncertain(self) -> Optional[bool]:
+        """Is the host uncertain right now, per its live probe?
+
+        None = unknowable (no probe, or the probe has no logits yet). The
+        injector treats None as "do not inject" only when
+        `inject_only_uncertain` is on - uncertainty must be measured, never
+        assumed.
+        """
+        if not self.config.inject_only_uncertain:
+            return None
+        if self.probe is None:
+            return None
+        try:
+            u = self.probe.last_uncertainty()
+        except Exception:  # noqa: BLE001 - a broken sensor must not kill the reflex
+            return None
+        if not u:
+            return None
+        return bool(u.get("is_uncertain"))
 
     def note_answer(self) -> None:
         """Called when a host finishes an answer."""

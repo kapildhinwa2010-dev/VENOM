@@ -6,6 +6,8 @@ when the reflex actually fires.
 """
 from __future__ import annotations
 
+from collections import deque
+
 from venom.memory.store import MemoryStore
 from venom.reflex.triggers import Reflex
 
@@ -21,12 +23,28 @@ class Injector:
     """
 
     def __init__(self, store: MemoryStore, reflex: Reflex | None = None, max_entries: int = 3,
-                 min_key_words: int = 2, min_key_chars: int = 6):
+                 min_key_words: int = 2, min_key_chars: int = 6,
+                 max_injections_per_window: int = 0, injection_window: int = 10,
+                 inject_only_uncertain: bool = False):
         self.store = store
         self.reflex = reflex or Reflex(store)
         self.max_entries = max_entries
         self.min_key_words = min_key_words
         self.min_key_chars = min_key_chars
+        # v0.7.0: rate limiting. 0 = unlimited (the old behaviour). A window
+        # of the last `injection_window` prompts may contain at most
+        # `max_injections_per_window` injections - a runaway reflex that
+        # rewrites every prompt is exactly the failure mode the neutral-memory
+        # control exists to catch, so it is now a config choice, not a fate.
+        self.max_injections_per_window = max(int(max_injections_per_window), 0)
+        self.injection_window = max(int(injection_window), 1)
+        self._window: deque = deque(maxlen=self.injection_window)
+        self.rate_limited = 0
+        # v0.7.0: inject only when the host is uncertain. When True, a caller
+        # that reports the host as confident (or that cannot report at all)
+        # gets no injection - the memory is served as a tool instead.
+        self.inject_only_uncertain = bool(inject_only_uncertain)
+        self.rejected_confident = 0
         self.injections = 0
         self.abstains = 0
         self.rejected_generic = 0
@@ -38,12 +56,37 @@ class Injector:
             return True
         return len(key) >= self.min_key_chars
 
-    def maybe_inject(self, prompt: str, auto_recall: bool = True) -> dict:
+    def _rate_limited(self) -> bool:
+        """True when the injection count in the sliding window is at its cap."""
+        if not self.max_injections_per_window:
+            return False
+        return sum(self._window) >= self.max_injections_per_window
+
+    def maybe_inject(self, prompt: str, auto_recall: bool = True,
+                     uncertain: bool | None = None) -> dict:
+        if self.inject_only_uncertain and uncertain is not True:
+            if uncertain is False:
+                self.rejected_confident += 1
+            return {
+                "original": prompt, "injected": prompt, "changed": False,
+                "recalls": [],
+                "reason": "host_confident" if uncertain is False
+                          else "uncertainty_unavailable",
+            }
+
         trigger = self.reflex.decide(prompt)
         if not trigger.fire:
+            self._window.append(0)
             return {
                 "original": prompt, "injected": prompt, "changed": False,
                 "recalls": [], "reason": "no_trigger",
+            }
+        if self._rate_limited():
+            self._window.append(0)
+            self.rate_limited += 1
+            return {
+                "original": prompt, "injected": prompt, "changed": False,
+                "recalls": [], "reason": "rate_limited",
             }
 
         recalls = []
@@ -79,6 +122,7 @@ class Injector:
             prefix = f"CONTEXT: {entries} | "
 
         self.injections += 1
+        self._window.append(1)
         return {
             "original": prompt, "injected": prefix + prompt, "changed": True,
             "recalls": [r.as_dict() for r in recalls],
@@ -102,5 +146,9 @@ class Injector:
             "injections": self.injections,
             "abstains": self.abstains,
             "rejected_generic": self.rejected_generic,
+            "rejected_confident": self.rejected_confident,
+            "rate_limited": self.rate_limited,
+            "window": {"size": self.injection_window,
+                       "max_injections": self.max_injections_per_window or None},
             "store": self.store.stats(),
         }
