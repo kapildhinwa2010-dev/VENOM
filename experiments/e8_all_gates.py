@@ -375,11 +375,67 @@ def gate_abstain(limit: int, out: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+# ---------------------------------------------------------- gate: precision
+def gate_precision(limit: int, out: Dict[str, Any]) -> Dict[str, Any]:
+    """Of the tool-path recalls that RETURNED a value, how many returned the
+    RIGHT fact for the question.
+
+    Recall alone can be gamed by firing on everything; precision is the
+    noise floor. A wrong fact injected as confidently as a right one is
+    worse than no injection, so every individual hit-recall counts against
+    precision, including the extra keys the n-gram scan pulls in.
+    """
+    from venom.bench.facts import facts
+    from venom.memory.store import MemoryStore
+    from venom.reflex.injector import Injector
+
+    fact_list = facts()[:limit]
+    store = MemoryStore(capacity=4096)
+    for f in fact_list:
+        store.remember(f["key"], f["gold"])
+    injector = Injector(store)
+
+    total_recalls = 0
+    precise = 0
+    questions_fired = 0
+    wrong_examples = []
+    for f in fact_list:
+        out_dict = injector.maybe_inject(f["q"], auto_recall=True)
+        if not out_dict.get("changed"):
+            continue
+        questions_fired += 1
+        for r in out_dict.get("recalls", []):
+            if r.get("status") != "hit":
+                continue
+            total_recalls += 1
+            ok = str(f["gold"]).lower() in str(r.get("value", "")).lower()
+            if ok:
+                precise += 1
+            elif len(wrong_examples) < 8:
+                wrong_examples.append({"q": f["q"], "gold": f["gold"],
+                                       "recalled_key": r.get("key"),
+                                       "recalled_value": r.get("value")})
+
+    precision = (precise / total_recalls) if total_recalls else None
+    _p(f"  n={len(fact_list)} fired_on={questions_fired} hit_recalls={total_recalls} "
+       f"precise={precise} precision={precision if precision is None else round(precision, 4)}")
+    return {
+        "n": len(fact_list),
+        "questions_fired": questions_fired,
+        "hit_recalls": total_recalls,
+        "precise_recalls": precise,
+        "precision": round(precision, 4) if precision is not None else None,
+        "wrong_examples": wrong_examples,
+        "gate": "tool-path precision >= 50%",
+        "passes": bool(precision is not None and precision >= 0.50),
+    }
+
+
 # --------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--gates", default="recall,abstain,latency",
-                    help="comma separated: facts,multimodel,latency,recall,abstain")
+    ap.add_argument("--gates", default="recall,precision,abstain,latency",
+                    help="comma separated: facts,multimodel,latency,recall,precision,abstain")
     ap.add_argument("--model", default="gpt2")
     ap.add_argument("--limit", type=int, default=400)
     ap.add_argument("--trials", type=int, default=12)
@@ -410,6 +466,8 @@ def main():
                 res = gate_latency(args.model, args.trials, report)
             elif gate == "recall":
                 res = gate_recall(args.limit, report)
+            elif gate == "precision":
+                res = gate_precision(args.limit, report)
             elif gate == "abstain":
                 res = gate_abstain(args.limit, report)
             else:
@@ -435,7 +493,7 @@ def main():
         mark = "PASS" if status else ("FAIL" if status is not None else "-")
         _p(f"  [{mark}] {gate:12s} {res.get('gate', '')}")
         for k in ("n", "fix_rate", "harm_rate", "fuzzy_rate", "exact_rate",
-                  "abstain_rate", "layer_overhead_pct", "models_run",
+                  "precision", "abstain_rate", "layer_overhead_pct", "models_run",
                   "models_passed"):
             if k in res:
                 _p(f"          {k}: {res[k]}")

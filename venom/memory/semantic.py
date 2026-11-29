@@ -118,6 +118,10 @@ class SemanticMemory:
         self.store = store
         self._embedder = embedder or HashingEmbedder()
         self.searches = 0
+        # v0.10.0: key-vector cache for the trigger path - a per-prompt
+        # trigger scan must not re-embed every key. Validated against the
+        # live key set each call, so no silently stale index.
+        self._key_cache: dict = {}
 
     def _embed(self, text: str) -> Tuple[Optional[List[float]], Optional[str]]:
         try:
@@ -167,3 +171,42 @@ class SemanticMemory:
                 "embedder": type(self._embedder).__name__,
                 "note": ("similarity scores, not verified facts - confirm "
                          "with venom.verify before acting on a fuzzy hit")}
+
+    def best_key(self, query: str, threshold: float = 0.55) -> dict:
+        """The single best-matching KEY above a threshold - the trigger path.
+
+        Keys only (values are excluded on purpose: a reflex must fire on
+        what the question is ABOUT, not on a value that happens to share
+        words with it). Cached key vectors, revalidated against the live
+        key set every call.
+        """
+        if not query or not query.strip():
+            return {"ok": False, "reason": "empty_query"}
+        if not 0.0 < threshold <= 1.0:
+            return {"ok": False, "reason": "bad_threshold"}
+        q_vec, err = self._embed(query)
+        if q_vec is None:
+            return {"ok": False, "reason": f"embedder_failed: {err}"}
+        live = set(self.store._data)
+        for stale in [k for k in self._key_cache if k not in live]:
+            del self._key_cache[stale]
+        best_score, best_key = 0.0, None
+        for k, rec in self.store._data.items():
+            vec = self._key_cache.get(k)
+            if vec is None:
+                bare = k.split(":", 1)[1] \
+                    if self.store.namespace and ":" in k else k
+                vec, verr = self._embed(bare)
+                if vec is None:
+                    continue
+                self._key_cache[k] = vec
+            score = _cosine(q_vec, vec)
+            if score > best_score:
+                best_score, best_key = score, k
+        if best_key is None or best_score < threshold:
+            return {"ok": True, "found": False, "threshold": threshold}
+        return {"ok": True, "found": True, "key": best_key,
+                "score": round(best_score, 4),
+                "threshold": threshold,
+                "note": ("similarity, not verification - a dense memory of "
+                         "similar keys can produce a wrong-key fire")}

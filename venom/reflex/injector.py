@@ -172,6 +172,14 @@ class Injector:
                     self.rejected_generic += 1
                     continue
                 recalls.append(self.store.recall(key))
+            # v0.10.0: the semantic fallback fired with a specific key -
+            # recall it like any other trigger key. The recall keeps its key
+            # visible, so a wrong-key fire is inspectable, not silent.
+            if not recalls and trigger.reason == "semantic_hit" and trigger.key:
+                if not self._is_specific_enough(trigger.key):
+                    self.rejected_generic += 1
+                else:
+                    recalls.append(self.store.recall(trigger.key))
         hits = [r for r in recalls if r.status == "hit"]
         self.abstains += sum(1 for r in recalls if r.status == "abstain")
 

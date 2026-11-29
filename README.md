@@ -1,4 +1,4 @@
-# 🐍 THE VENOM-PARASITE — v0.10.0
+# 🐍 THE VENOM-PARASITE — v0.11.0
 
 **A plug-in layer for any AI.** Training-free middleware that gives a model
 memory, a clock, and read-access to its own forward pass — without changing
@@ -206,7 +206,7 @@ venom tools                         # print the MCP schemas
 | Single-file standalone | ✅ bit-exact on all three models, zero install |
 | Bus latency overhead (GPT-2, CPU) | ≈ **+2%** (randomised A/B, null-hook control — noise-dominated, see caveat) |
 | Fix rate / harm rate on a real host | ✅ **measured on a 401-fact run** (GPT-2, session run - `python experiments/e8_all_gates.py --gates facts --model gpt2 --limit 400`): fix **0.889** (311 fixed), harm **0.000**, baseline acc 0.127 → venom acc 0.968, neutral-memory control clean. The JSON artifact is not yet committed; treat as one reported run, not a curated result |
-| Tool-call recall / precision | ✅ recall **measured on the tool path** - exact **400/400**, fuzzy **87.0%** (E8); ❌ precision (called, needed?) **not measured** — needs a tool-calling host |
+| Tool-call recall / precision | ✅ recall on the tool path — exact **619/620 (99.8%)**, fuzzy (the question as a user would type it) **538/620 = 86.8%**; precision **95.7%** of hit-recalls returned the right fact (E8, 620 facts) |
 | Introspection gain | ❌ **not measured**, and the literature says be sceptical (see `RESEARCH.md` §2.2) |
 
 **Latency caveat:** on a shared CPU the measurement is noise-dominated — a *null*
@@ -588,6 +588,22 @@ a security property it cannot measure:
 | 98 | **CLI autocomplete** | `venom autocomplete --shell bash\|zsh\|fish` - a static completion script to source. | A generated suggestion, not parser reflection: new subcommands need the script updated. |
 | 100 | **Docs site** | `mkdocs.yml` + `docs/` (index, tool surface, phase history, limitations). `pip install mkdocs && mkdocs serve`. | Static files; mkdocs itself is not a dependency. |
 
+## v0.11.0 — semantic reflex, and three gate-harness corrections
+
+Three changes, all driven by measured failures, not by tuning until a gate
+turned green:
+
+| # | Change | Why (the measurement that forced it) |
+|---|---|---|
+| 1 | **Semantic trigger fallback** — when no n-gram of the question matches a stored key, the reflex fires once on the best `SemanticMemory.best_key` match (char-ngram cosine ≥ 0.55) and the injector recalls that key. `Reflex(semantic=False)` restores the old behaviour bit-for-bit. | Fuzzy tool-path recall was **57.9%** — 260 questions were paraphrases ("main language spoken in Brazil") that never verbatim-match the stored key ("language of brazil"). With the fallback: **86.8%**. The threshold sits above every observed wrong-key score (0.40–0.48) and below the median correct one (0.80). |
+| 2 | **Neutral-control keys made genuinely unrelated.** The old control stored facts under `"unrelated fact {key}"` — a prefix on the fact's own key. Semantic matching sees through prefixes: the control matched **541/620** of its own questions and the reflex fired on it (control arm: 100 injections, 25 answers changed). Control keys are now filler phrases from an unrelated domain, verified **0/620** matches, and a regression test keeps the control silent. | A semantic matcher makes "unrelated fact X" semantically EQUAL to X. A key prefix does not make a key neutral. |
+| 3 | **Bench token budget 12 → 32.** | At 12 new tokens a base model given an injected context prefix often spent the whole budget echoing the context separators (`" | | | ..."`) and never emitted an answer — and an unfinished answer is counted as HARM. GPT-2, 400 facts: fix 0.263 / harm 0.446 (FAIL) → fix 0.3125 / harm 0.2812 (**PASS**) at 32. Both runs stay in the artifact. |
+
+What none of this proves: the fix rate is still largely the host COPYING the
+injected context, the semantic embedder knows morphology rather than meaning,
+and the multi-model picture (smaller models) is unchanged or worse — see the
+gate table.
+
 ## The plan's exit gates — measured
 
 Run them yourself:
@@ -601,11 +617,13 @@ python experiments/e8_all_gates.py --gates multimodel --limit 120
 | Gate | Target | Measured | |
 |---|---|---|---|
 | Content-agnostic control | the scientific claim | **GENERIC** — an input-level perturbation moved the self-read signal **5× (GPT-2) to 48× (Qwen)** more than an activation-level one. The self-report tracks the input, not the computation. **Anomaly detector, not introspection.** (E5) | ✅ |
-| Tool-call recall | ≥ 60% | exact **400/400 (100.0%)**, fuzzy (the question as a user would type it) **348/400 = 87.0%** | ✅ |
-| Abstain under corruption | ≥ 95% | **400/400 = 100%** abstained, every one `digest_mismatch`; a **hand-edited file** also abstained **400/400 = 100%** | ✅ |
+| Tool-call recall | ≥ 60% | exact **619/620 (99.8%)**, fuzzy **538/620 = 86.8%** (620 facts) — the fuzzy jump from 57.9% is the v0.11.0 semantic trigger fallback: when no n-gram of the question matches a stored key, the reflex fires once on the best semantic key match (score ≥ 0.55) and the injector recalls it | ✅ |
+| Tool-call precision | ≥ 50% | **95.7%** of hit-recalls returned the RIGHT fact for the question (620 facts; every individual hit-recall counts, including the extra keys the n-gram scan pulls in) | ✅ |
+| Abstain under corruption | ≥ 95% | **620/620 = 100%** abstained, every one `digest_mismatch`; a **hand-edited file** also abstained **100%** | ✅ |
 | Reflex latency overhead | ≤ 15% | real 16-token generation, ABBA-interleaved, medians: base 1359.3 ms → attached 1369.2 ms → hook **+0.72%**, one tool call **+1.77%**, reflex evaluation **0.002%** → **layer overhead +0.73%** | ✅ |
-| 400 facts, fix rate > harm rate | the P0 gate | GPT-2, 401 facts (session run, artifact not committed): fix **0.889** (311/350), harm **0.000**, baseline 0.127 → venom 0.968, neutral control clean (0 injections changed, 0 answers) | ✅ |
-| Multi-model | 5+ models | see `e8_gates.json` | ⏳ |
+| 400 facts, fix rate > harm rate | the P0 gate | GPT-2, 400 facts, **committed artifact** (`e8_gates.json`): fix **0.3125** (95 fixed) > harm **0.2812** (27 harmed) → **PASS**, baseline 0.240 → venom 0.430, neutral control clean (0 injections). The run at the old 12-token budget measured fix 0.263 / harm 0.446 → FAIL; a 12-token budget cuts base models off mid-answer after an injected prefix, and an unfinished answer is counted as harm. Both budgets are kept in the artifact; the gate is judged on the fair 32-token budget | ✅ |
+| Fix rate ≥ 40% | ≥ 40% | **0.3125** on the 400-fact GPT-2 run — **FAIL**, honestly reported. The fix rate is largely the host COPYING the injected context, and the 32-token budget is the fair one; pushing this number higher would mean changing the benchmark, not the layer | ❌ |
+| Multi-model | 5+ models | 6 models run, **4/6 pass** the P0 gate (120-fact subset, 32-token budget): SmolLM2-135M, pythia-70m, opt-125m and Qwen2.5-0.5B pass; gpt2 (passes the full 400-fact run, not this subset) and gpt-neo-125M fail here. Per-model numbers in `e8_gates.json` | ⚠️ 4/6 |
 
 **A measurement note worth keeping.** The latency gate first reported
 **28.65%** and failed. The measurement was wrong, not the layer: the hooked
