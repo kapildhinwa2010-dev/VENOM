@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import deque
 
 from venom.memory.store import MemoryStore
+from venom.reflex.context_budget import ContextBudget
 from venom.reflex.triggers import Reflex
 
 
@@ -25,7 +26,8 @@ class Injector:
     def __init__(self, store: MemoryStore, reflex: Reflex | None = None, max_entries: int = 3,
                  min_key_words: int = 2, min_key_chars: int = 6,
                  max_injections_per_window: int = 0, injection_window: int = 10,
-                 inject_only_uncertain: bool = False):
+                 inject_only_uncertain: bool = False,
+                 context_budget: ContextBudget | None = None):
         self.store = store
         self.reflex = reflex or Reflex(store)
         self.max_entries = max_entries
@@ -44,10 +46,33 @@ class Injector:
         # that reports the host as confident (or that cannot report at all)
         # gets no injection - the memory is served as a tool instead.
         self.inject_only_uncertain = bool(inject_only_uncertain)
+        # v0.7.1: context window budget (#24). Characters are an approximation
+        # of tokens, not a tokenizer - see context_budget.py for the caveat.
+        self.context_budget = context_budget
+        # v0.7.1: the last action, for venom.explain (#77). Everything the
+        # injector did is reported, including the decisions NOT to act.
+        self.last_action: dict | None = None
         self.rejected_confident = 0
         self.injections = 0
         self.abstains = 0
         self.rejected_generic = 0
+
+    def explain(self) -> dict:
+        """Why did the last prompt look the way it did? (#77)
+
+        Returns the injector's last decision verbatim - including a decision
+        not to act - plus the running stats. Before the first prompt there is
+        nothing to explain, and that is reported as such.
+        """
+        if self.last_action is None:
+            return {"ok": False, "error": "nothing_yet",
+                    "note": "no prompt has passed through the injector yet"}
+        return {"ok": True, "last_action": dict(self.last_action),
+                "stats": {"injections": self.injections,
+                          "abstains": self.abstains,
+                          "rejected_generic": self.rejected_generic,
+                          "rejected_confident": self.rejected_confident,
+                          "rate_limited": self.rate_limited}}
 
     def _is_specific_enough(self, key: str) -> bool:
         """Reject keys too generic to be evidence of relevance."""
@@ -64,6 +89,12 @@ class Injector:
 
     def maybe_inject(self, prompt: str, auto_recall: bool = True,
                      uncertain: bool | None = None) -> dict:
+        result = self._maybe_inject(prompt, auto_recall, uncertain)
+        self.last_action = dict(result)
+        return result
+
+    def _maybe_inject(self, prompt: str, auto_recall: bool,
+                      uncertain: bool | None) -> dict:
         if self.inject_only_uncertain and uncertain is not True:
             if uncertain is False:
                 self.rejected_confident += 1
@@ -74,12 +105,17 @@ class Injector:
                           else "uncertainty_unavailable",
             }
 
-        trigger = self.reflex.decide(prompt)
+        # v0.7.1: the full ranked trigger list (priority queue, #22). The
+        # winner drives the reason string; memory hits ranked lower still
+        # contribute their recalls below.
+        ranked = self.reflex.triggers(prompt)
+        trigger = ranked[0] if ranked else self.reflex.decide(prompt)
         if not trigger.fire:
             self._window.append(0)
             return {
                 "original": prompt, "injected": prompt, "changed": False,
                 "recalls": [], "reason": "no_trigger",
+                "triggers": [t.__dict__ for t in ranked],
             }
         if self._rate_limited():
             self._window.append(0)
@@ -87,6 +123,7 @@ class Injector:
             return {
                 "original": prompt, "injected": prompt, "changed": False,
                 "recalls": [], "reason": "rate_limited",
+                "triggers": [t.__dict__ for t in ranked],
             }
 
         recalls = []
@@ -110,6 +147,7 @@ class Injector:
                 "original": prompt, "injected": prompt, "changed": False,
                 "recalls": [r.as_dict() for r in recalls],
                 "reason": reason,
+                "triggers": [t.__dict__ for t in ranked],
             }
 
         # The single-line format is the contract shared with
@@ -121,13 +159,43 @@ class Injector:
             entries = " ; ".join(h.value for h in hits[: self.max_entries])
             prefix = f"CONTEXT: {entries} | "
 
+        # v0.7.1: context window budget (#24). `matching_keys` yields longest
+        # first, so the tail of `hits` is the lowest-priority evidence; drop
+        # from the tail until the combined prompt fits. If even one recall
+        # cannot fit, inject nothing - truncating the QUESTION is worse than
+        # losing the memory.
+        dropped = 0
+        if self.context_budget is not None:
+            usable = list(hits[: self.max_entries])
+            while usable:
+                entries = " ; ".join(h.value for h in usable)
+                prefix = f"CONTEXT: {entries} | "
+                if self.context_budget.fits(prefix, prompt):
+                    break
+                usable.pop()
+                dropped += 1
+            if not usable:
+                self.context_budget.note_drop(dropped)
+                return {
+                    "original": prompt, "injected": prompt, "changed": False,
+                    "recalls": [r.as_dict() for r in recalls],
+                    "reason": "context_budget_exhausted",
+                    "triggers": [t.__dict__ for t in ranked],
+                }
+            hits = usable
+            self.context_budget.note_drop(dropped)
+
         self.injections += 1
         self._window.append(1)
-        return {
+        result = {
             "original": prompt, "injected": prefix + prompt, "changed": True,
             "recalls": [r.as_dict() for r in recalls],
             "reason": f"injected_{len(hits)}_via_{trigger.reason}",
+            "triggers": [t.__dict__ for t in ranked],
         }
+        if dropped:
+            result["dropped_for_budget"] = dropped
+        return result
 
     def as_prompt_fn(self):
         """Adapter for `venom.bench.correction_bench.run_bench`.
@@ -150,5 +218,7 @@ class Injector:
             "rate_limited": self.rate_limited,
             "window": {"size": self.injection_window,
                        "max_injections": self.max_injections_per_window or None},
+            "context_budget": self.context_budget.state()
+                               if self.context_budget is not None else None,
             "store": self.store.stats(),
         }

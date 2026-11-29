@@ -19,13 +19,24 @@ class Trigger:
     fire: bool
     reason: str
     key: Optional[str] = None
+    priority: int = 0
+
+
+# v0.7.1: trigger priority. A memory hit (there is a stored fact for this
+# exact text) outranks a low margin (the host is merely unsure). Callers may
+# override the ranking per reflex instance.
+DEFAULT_PRIORITY = {"memory_hit": 2, "low_margin": 1}
 
 
 class Reflex:
-    def __init__(self, store: MemoryStore, margin_threshold: float = 0.15, max_ngram: int = 6):
+    def __init__(self, store: MemoryStore, margin_threshold: float = 0.15, max_ngram: int = 6,
+                 priorities: Optional[dict] = None):
         self.store = store
         self.margin_threshold = margin_threshold
         self.max_ngram = max_ngram
+        self.priorities = dict(DEFAULT_PRIORITY)
+        if priorities:
+            self.priorities.update({str(k): int(v) for k, v in priorities.items()})
 
     def set_margin_threshold(self, threshold: float) -> dict:
         """Replace the fixed margin threshold with a measured one.
@@ -71,11 +82,27 @@ class Reflex:
             for i in range(len(words) - n + 1):
                 yield " ".join(words[i:i + n])
 
-    def decide(self, text: str, top1: Optional[float] = None, top2: Optional[float] = None) -> Trigger:
-        for key in self.matching_keys(text):
-            return Trigger(True, "memory_hit", key)
+    def triggers(self, text: str, top1: Optional[float] = None,
+                 top2: Optional[float] = None) -> list:
+        """Every trigger that fires, ranked by priority (highest first).
+
+        The priority queue (#22 of the plan): `decide()` returns only the
+        winner, but the injector and the explain tool need the full ranked
+        picture. Sorting is stable, so equal priorities keep their natural
+        order (memory hits longest-first, then the margin trigger).
+        """
+        out = [Trigger(True, "memory_hit", key, self.priorities.get("memory_hit", 0))
+               for key in self.matching_keys(text)]
         if top1 is not None and top2 is not None and (top1 - top2) < self.margin_threshold:
-            return Trigger(True, "low_margin", None)
+            out.append(Trigger(True, "low_margin", None,
+                               self.priorities.get("low_margin", 0)))
+        out.sort(key=lambda t: -t.priority)
+        return out
+
+    def decide(self, text: str, top1: Optional[float] = None, top2: Optional[float] = None) -> Trigger:
+        ranked = self.triggers(text, top1, top2)
+        if ranked:
+            return ranked[0]
         return Trigger(False, "no_trigger", None)
 
     def matching_keys(self, text: str):

@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 
 from venom.memory.store import MemoryStore
 from venom.reflex.budget import Budget
+from venom.tools.plugins import PluginRegistry
 from venom.tools.schema import ALL_TOOLS
 
 MEMORY_TOOLS = (
@@ -45,9 +46,14 @@ class ToolHandlers:
                  probe=None, taps: Optional[Dict[str, Any]] = None,
                  norm=None, lm_head=None, tokenizer=None, dials=None,
                  rollback=None, report_fn=None, pruner=None, verifier=None,
-                 model=None, write=None):
+                 model=None, write=None, injector=None,
+                 plugins: PluginRegistry | None = None):
         self.store = store
         self.budget = budget or Budget()
+        # v0.7.1: the injector (for venom.explain) and the plugin registry
+        # (for host-registered tools).
+        self.injector = injector
+        self.plugins = plugins
         self.probe = probe
         self.taps = taps if taps is not None else {}
         self.norm = norm
@@ -68,8 +74,18 @@ class ToolHandlers:
         # An unknown tool is a client mistake, not a budget event: it must not
         # consume the call budget, or a typo would silently mute the host.
         if name not in KNOWN_TOOLS:
+            # v0.7.1: a plugin-registered tool is a valid name, not a typo -
+            # but it still pays the budget, like every other tool call.
+            if self.plugins is not None and self.plugins.has(name):
+                if not self.budget.take():
+                    return {"ok": False, "error": "budget_exhausted",
+                            "budget": self.budget.state()}
+                return self.plugins.call(name, args)
+            available = list(KNOWN_TOOLS)
+            if self.plugins is not None:
+                available += sorted(self.plugins.stats()["registered"])
             return {"ok": False, "error": "unknown_tool", "tool": name,
-                    "available": list(KNOWN_TOOLS)}
+                    "available": available}
 
         if not self.budget.take():
             return {"ok": False, "error": "budget_exhausted",
@@ -154,6 +170,68 @@ class ToolHandlers:
                              "numpy": dep("numpy")},
         }
         return health
+
+    def _t_explain(self, args):
+        """Why did the last prompt look the way it did? Read-only.
+
+        Degrades honestly when there is no injector wired (a host that calls
+        tools itself has none - nothing was ever rewritten).
+        """
+        if self.injector is None:
+            return {"ok": False, "error": "no_injector",
+                    "note": ("this host was attached without the memory "
+                             "injector, so no prompt was ever rewritten")}
+        return self.injector.explain()
+
+    def _t_compare(self, args):
+        """Two candidate answers, verified against memory, side by side.
+
+        The verdicts come from the same verify logic as venom.verify. When
+        both answers get the same verdict, memory cannot separate them - that
+        is reported, not papered over with a coin-flip winner.
+        """
+        a, b = (args.get("answer_a") or "").strip(), (args.get("answer_b") or "").strip()
+        if not a or not b:
+            return {"ok": False, "error": "empty_answer",
+                    "note": "both answer_a and answer_b are required"}
+        va = self._verify_one(a)
+        vb = self._verify_one(b)
+        out = {"ok": True, "answer_a": va, "answer_b": vb}
+        if va["verdict"] == vb["verdict"]:
+            out["verdict"] = "tied"
+            out["note"] = (f"memory gives the same verdict ({va['verdict']}) "
+                           "for both answers; it cannot separate them")
+        elif va["verdict"] == "verified" and vb["verdict"] != "verified":
+            out["verdict"] = "answer_a"
+        elif vb["verdict"] == "verified" and va["verdict"] != "verified":
+            out["verdict"] = "answer_b"
+        else:
+            out["verdict"] = "tied"
+            out["note"] = ("neither answer is verified by memory; no winner "
+                           "is invented")
+        return out
+
+    def _verify_one(self, answer: str) -> dict:
+        """Verify one answer against every stored fact.
+
+        A stored VALUE stated verbatim in the answer verifies it; a stored KEY
+        the answer mentions WITHOUT stating the value contradicts it; anything
+        else is unknown. The key-mentioned case can only be found for keys
+        that survive word normalisation as substrings - a limitation shared
+        with venom.verify, not a new one.
+        """
+        from venom.memory.store import norm
+        ans = norm(answer)
+        for k, rec in self.store._data.items():
+            val = norm(rec["value"])
+            if val and val in ans:
+                return {"verdict": "verified", "key": k, "value": rec["value"]}
+        for k, rec in self.store._data.items():
+            if k in ans:
+                return {"verdict": "contradicted", "key": k,
+                        "stored_value": rec["value"]}
+        return {"verdict": "unknown",
+                "reason": "no stored fact is mentioned in the answer"}
 
     def _t_verify(self, args):
         """Check an answer against stored memory.

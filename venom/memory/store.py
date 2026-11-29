@@ -21,6 +21,26 @@ features are implemented here instead of imported from them):
   * search()       - token-overlap lookup over the keys, with an explicit
                      confidence threshold. This is WORD overlap, not
                      embeddings - it reports scores so the caller judges.
+
+v0.7.1 additions (all native, same honesty contract):
+
+  * chains         - caller-declared links between stored facts (key -> next
+                     key) with multi-hop retrieval. The store refuses to
+                     link facts it does not hold; it never infers a link.
+  * recall_content - content-addressable recall: find a fact by its exact
+                     value (sha256 digest match), key optional. Paraphrases
+                     miss - a hit is certain, a miss proves nothing.
+  * confidence     - every fact carries a caller-supplied confidence in
+                     [0, 1] and a source label. Metadata, not scoring: the
+                     store never re-weights facts on its own.
+  * policies       - eviction policy plugins: tier (default), lru, fifo,
+                     lfu, ttl, plus caller-registered policies. TTL entries
+                     also expire at recall time (abstain, then removed).
+  * persistence    - the persisted blob carries a sha256 checksum over its
+                     memory array. A mismatch quarantines the file (nothing
+                     is loaded) instead of trusting half of it. This is
+                     DETECTION, not error correction - no ECC code is
+                     implemented, and claiming otherwise would be a lie.
 """
 from __future__ import annotations
 
@@ -32,7 +52,7 @@ import tempfile
 import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass
-from typing import List, Optional
+from typing import Callable, Dict, List, Optional
 
 _PUNCT = re.compile(r"[^\w\s]")
 _NS_BAD = re.compile(r"[^\w-]+")
@@ -40,6 +60,30 @@ _NS_BAD = re.compile(r"[^\w-]+")
 #: Eviction priority: the HIGHER the rank, the SOONER an entry is evicted.
 TIERS = ("hot", "warm", "cold")
 TIER_RANK = {"hot": 0, "warm": 1, "cold": 2}
+
+#: Caller-registered eviction policies (see register_eviction_policy). A
+#: policy function receives the live OrderedDict (LRU order: least-recently
+#: used first) and returns the key to evict, or None to fall back to LRU.
+POLICIES: Dict[str, Callable] = {}
+_BUILTIN_POLICIES = ("tier", "lru", "fifo", "lfu", "ttl")
+
+
+def register_eviction_policy(name: str, fn: Callable) -> dict:
+    """Register a custom eviction policy available to every store.
+
+    Signature: `fn(data: OrderedDict) -> str | None`. The function must not
+    mutate the mapping it inspects - the store does the deleting. A policy
+    that raises is treated as having no preference and the store falls back
+    to LRU: eviction is a maintenance path that must never take the host
+    down.
+    """
+    name = str(name).strip().lower()
+    if not name or not callable(fn):
+        return {"ok": False, "error": "bad_policy"}
+    if name in _BUILTIN_POLICIES:
+        return {"ok": False, "error": "reserved_name", "name": name}
+    POLICIES[name] = fn
+    return {"ok": True, "name": name}
 
 
 def norm(key: str) -> str:
@@ -67,6 +111,8 @@ class Recall:
     key: Optional[str] = None
     tier: Optional[str] = None
     age_s: Optional[float] = None
+    confidence: Optional[float] = None
+    source: Optional[str] = None
 
     def as_dict(self):
         return asdict(self)
@@ -77,11 +123,19 @@ class MemoryStore:
 
     def __init__(self, capacity: int = 1024, session_id: str = "default",
                  persist_path: Optional[str] = None,
-                 namespace: str = ""):
+                 namespace: str = "",
+                 policy: str = "tier"):
         if capacity < 1:
             raise ValueError("capacity must be >= 1")
         self.capacity = capacity
         self.session_id = session_id
+        # v0.7.1: eviction policy. Unknown names fail at construction - a
+        # typo in a policy name that silently meant "tier" would be a lie.
+        self.policy = str(policy).strip().lower()
+        if self.policy not in _BUILTIN_POLICIES and self.policy not in POLICIES:
+            raise ValueError(
+                f"unknown eviction policy: {policy!r}; built-ins: "
+                f"{', '.join(_BUILTIN_POLICIES)}; registered: {sorted(POLICIES)}")
         # v0.7.0: namespace isolation. Two stores on the same machine (two
         # users, two agents) can share a persistence file without seeing each
         # other's facts. Empty string = no namespace, the old behaviour.
@@ -89,7 +143,11 @@ class MemoryStore:
         # survive, or "tenant-a" and "tenant a" would be the same tenant.
         self.namespace = _NS_BAD.sub("-", namespace.strip().lower()) if namespace else ""
         self._data: "OrderedDict[str, dict]" = OrderedDict()
+        self._chains: "OrderedDict[str, str]" = OrderedDict()
+        self._seq = 0
         self.evictions = 0
+        self.expired = 0
+        self.quarantined = False
         self.corruptions = 0
         # v0.3.1: optional on-disk persistence. The `persistent` flag in the
         # venom.remember tool schema used to be accepted and then ignored.
@@ -105,28 +163,81 @@ class MemoryStore:
         return k
 
     # --------------------------------------------------------- writing
-    def remember(self, key: str, value: str, tier: str = "hot") -> dict:
+    def remember(self, key: str, value: str, tier: str = "hot",
+                 confidence: float = 1.0, source: str = "host",
+                 ttl_s: Optional[float] = None) -> dict:
         k = self._k(key)
         if not k:
             return {"ok": False, "reason": "empty_key"}
         if tier not in TIER_RANK:
             return {"ok": False, "reason": "bad_tier",
                     "allowed": list(TIERS)}
+        # v0.7.1: caller-supplied confidence and source, stored verbatim.
+        try:
+            conf = float(confidence)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "bad_confidence"}
+        if not 0.0 <= conf <= 1.0:
+            return {"ok": False, "reason": "bad_confidence"}
+        expires = None
+        if ttl_s is not None:
+            try:
+                ttl = float(ttl_s)
+            except (TypeError, ValueError):
+                return {"ok": False, "reason": "bad_ttl"}
+            if ttl <= 0:
+                return {"ok": False, "reason": "bad_ttl"}
+            expires = time.time() + ttl
         if k in self._data:
             self._data.move_to_end(k)
+        self._seq += 1
         self._data[k] = {"value": value, "digest": digest(value),
-                         "tier": tier, "ts": time.time()}
+                         "tier": tier, "ts": time.time(),
+                         "confidence": conf, "source": str(source),
+                         "hits": 0, "expires": expires, "seq": self._seq}
         self._evict_to_capacity()
         if self.persist_path:
             self._persist()
-        return {"ok": True, "key": k, "digest": digest(value), "tier": tier}
+        return {"ok": True, "key": k, "digest": digest(value), "tier": tier,
+                "confidence": conf, "source": str(source)}
+
+    def _victim_key(self) -> Optional[str]:
+        """Pick the next eviction victim according to the active policy."""
+        if self.policy == "tier":
+            return max(self._data,
+                       key=lambda k: (TIER_RANK[self._data[k]["tier"]],))
+        if self.policy == "lru":
+            return next(iter(self._data))
+        if self.policy == "fifo":
+            return min(self._data, key=lambda k: self._data[k].get("seq", 0))
+        if self.policy == "lfu":
+            # min() keeps the FIRST of equal-hit counts in LRU order, so ties
+            # break least-recently-used, deterministically.
+            return min(self._data, key=lambda k: self._data[k].get("hits", 0))
+        if self.policy == "ttl":
+            now = time.time()
+            expired = [k for k, v in self._data.items()
+                       if v.get("expires") is not None and v["expires"] <= now]
+            if expired:
+                return min(expired, key=lambda k: self._data[k]["expires"])
+            return next(iter(self._data))
+        fn = POLICIES.get(self.policy)
+        if fn is not None:
+            try:
+                v = fn(self._data)
+            except Exception:  # noqa: BLE001 - a broken policy falls back to LRU
+                v = None
+            if v in self._data:
+                return v
+        return next(iter(self._data))
 
     def _evict_to_capacity(self) -> None:
-        """Evict coldest-tier-first, LRU within a tier, until under capacity."""
+        """Evict by the configured policy until under capacity."""
         while len(self._data) > self.capacity:
-            victim = max(self._data.items(),
-                         key=lambda kv: (TIER_RANK[kv[1]["tier"]],))
-            del self._data[victim[0]]
+            victim = self._victim_key()
+            if victim is None or victim not in self._data:
+                victim = next(iter(self._data))
+            del self._data[victim]
             self.evictions += 1
 
     def has(self, key: str) -> bool:
@@ -143,7 +254,15 @@ class MemoryStore:
         if digest(rec["value"]) != rec["digest"]:
             self.corruptions += 1
             return Recall("abstain", reason="digest_mismatch", key=k)
+        # v0.7.1: a TTL entry past its expiry abstains and is removed. The
+        # fact is gone, not "probably still true" - the store does not guess.
+        exp = rec.get("expires")
+        if exp is not None and exp <= time.time():
+            del self._data[k]
+            self.expired += 1
+            return Recall("abstain", reason="expired", key=k)
         self._data.move_to_end(k)
+        rec["hits"] = rec.get("hits", 0) + 1
         # v0.7.0: a hit promotes the entry one tier up (cold -> warm -> hot).
         # Evidence of use is the only promotion criterion - nothing here
         # re-scores content or guesses importance.
@@ -153,7 +272,86 @@ class MemoryStore:
             tier = rec["tier"]
         return Recall("hit", value=rec["value"], reason="exact", key=k,
                       tier=tier,
+                      confidence=rec.get("confidence"),
+                      source=rec.get("source"),
                       age_s=round(time.time() - rec.get("ts", time.time()), 3))
+
+    def recall_content(self, value: str) -> Recall:
+        """Content-addressable recall: find a fact by its value, key optional.
+
+        What it does: hashes the given value exactly the way `remember` does
+        and looks for an entry with that digest. The key is not needed.
+
+        What it does NOT do: semantic matching. The comparison is exact text
+        equality (via the sha256 of the exact string) - a paraphrase misses,
+        and a miss says nothing about similarity. A hit is certain, a miss is
+        only "this exact string is not stored".
+        """
+        if not value:
+            return Recall("abstain", reason="empty_value")
+        d = digest(value)
+        for k, rec in self._data.items():
+            if rec["digest"] == d and rec["value"] == value:
+                self._data.move_to_end(k)
+                rec["hits"] = rec.get("hits", 0) + 1
+                return Recall("hit", value=rec["value"], reason="content",
+                              key=k, tier=rec.get("tier", "hot"),
+                              confidence=rec.get("confidence"),
+                              source=rec.get("source"),
+                              age_s=round(time.time()
+                                          - rec.get("ts", time.time()), 3))
+        return Recall("abstain", reason="not_found")
+
+    # ----------------------------------------------------------- chains
+    def link(self, key: str, next_key: str) -> dict:
+        """Record a caller-declared edge: key -> next_key.
+
+        Both endpoints must already be stored facts. The link is a claim the
+        caller makes; the store only refuses to link facts it does not hold,
+        and never infers links on its own.
+        """
+        a, b = self._k(key), self._k(next_key)
+        if not a or not b:
+            return {"ok": False, "error": "empty_key"}
+        if a not in self._data:
+            return {"ok": False, "error": "key_not_stored", "key": a}
+        if b not in self._data:
+            return {"ok": False, "error": "key_not_stored", "key": b}
+        self._chains[a] = b
+        if self.persist_path:
+            self._persist()
+        return {"ok": True, "from": a, "to": b}
+
+    def chain(self, key: str, max_hops: int = 5) -> dict:
+        """Walk the stored chain from `key`, returning each hop's fact.
+
+        Multi-hop RETRIEVAL, not inference: the chain is only as good as the
+        links the caller recorded. A cycle is cut, not followed.
+        """
+        start = self._k(key)
+        if not start:
+            return {"ok": False, "error": "empty_key"}
+        if start not in self._data:
+            return {"ok": False, "error": "key_not_stored", "key": start}
+        if int(max_hops) < 1:
+            return {"ok": False, "error": "bad_max_hops"}
+        hops: List[dict] = []
+        seen = set()
+        truncated = False
+        cur = start
+        while cur is not None and cur not in seen:
+            if len(hops) >= int(max_hops):
+                truncated = True
+                break
+            seen.add(cur)
+            rec = self._data.get(cur)
+            if rec is None:
+                break
+            hops.append({"key": cur, "value": rec["value"],
+                         "digest": rec["digest"]})
+            cur = self._chains.get(cur)
+        return {"ok": True, "start": start, "hops": hops,
+                "truncated": truncated}
 
     def search(self, query: str, threshold: float = 0.5,
                limit: int = 5) -> dict:
@@ -212,16 +410,28 @@ class MemoryStore:
         if not self.persist_path:
             return
         blob = {
-            "version": 2,
+            "version": 3,
             "session_id": self.session_id,
             "namespace": self.namespace,
             "capacity": self.capacity,
+            "policy": self.policy,
             "memory": [
                 {"key": k, "value": v["value"], "digest": v["digest"],
-                 "tier": v.get("tier", "hot"), "ts": v.get("ts")}
+                 "tier": v.get("tier", "hot"), "ts": v.get("ts"),
+                 "confidence": v.get("confidence", 1.0),
+                 "source": v.get("source", "host"),
+                 "hits": v.get("hits", 0),
+                 "expires": v.get("expires")}
                 for k, v in self._data.items()
             ],
+            "chains": dict(self._chains),
         }
+        # v0.7.1: blob-level checksum over the memory array. On load, a
+        # mismatch QUARANTINES the file - nothing is loaded. Detection only:
+        # there is no error-correction code here, and the docstring says so.
+        blob["checksum"] = hashlib.sha256(
+            json.dumps(blob["memory"], sort_keys=True, default=str)
+            .encode("utf-8")).hexdigest()
         directory = os.path.dirname(os.path.abspath(self.persist_path)) or "."
         os.makedirs(directory, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
@@ -244,6 +454,18 @@ class MemoryStore:
         except Exception:  # noqa: BLE001 - a broken file must not kill the host
             self.corruptions += 1
             return
+        # v0.7.1: verify the blob checksum when present. A mismatch means the
+        # file was edited or truncated after the last write - loading part of
+        # it would mean trusting a half-read memory, so nothing is loaded.
+        checksum = blob.get("checksum")
+        if checksum is not None:
+            expected = hashlib.sha256(
+                json.dumps(blob.get("memory", []), sort_keys=True,
+                           default=str).encode("utf-8")).hexdigest()
+            if expected != checksum:
+                self.corruptions += 1
+                self.quarantined = True
+                return
         self.capacity = int(blob.get("capacity", self.capacity))
         file_ns = blob.get("namespace", "") or ""
         prefix = self.namespace + ":" if self.namespace else None
@@ -263,7 +485,14 @@ class MemoryStore:
             # abstains instead of returning the tampered value
             self.restore(key, entry["value"], entry.get("digest"),
                          tier=entry.get("tier", "hot"),
-                         ts=entry.get("ts"))
+                         ts=entry.get("ts"),
+                         confidence=entry.get("confidence", 1.0),
+                         source=entry.get("source", "host"),
+                         hits=entry.get("hits", 0),
+                         expires=entry.get("expires"))
+        for a, b in (blob.get("chains") or {}).items():
+            if a in self._data and b in self._data:
+                self._chains[a] = b
 
     def corrupt_for_test(self, key: str, new_value: str) -> None:
         """Deliberately break the digest. Used by the abstain benchmark."""
@@ -273,7 +502,9 @@ class MemoryStore:
         self._data[k]["value"] = new_value
 
     def restore(self, key: str, value: str, dig: Optional[str] = None,
-                tier: str = "hot", ts: Optional[float] = None) -> dict:
+                tier: str = "hot", ts: Optional[float] = None,
+                confidence: float = 1.0, source: str = "host",
+                hits: int = 0, expires: Optional[float] = None) -> dict:
         """Re-insert a persisted entry WITH its persisted digest.
 
         v0.1.2: the digest is deliberately NOT recomputed. `remember()` would
@@ -284,9 +515,17 @@ class MemoryStore:
         k = self._k(key)
         if not k:
             return {"ok": False, "reason": "empty_key"}
+        try:
+            conf = min(max(float(confidence), 0.0), 1.0)
+        except (TypeError, ValueError):
+            conf = 1.0
+        self._seq = max(self._seq, hits) + 1
         self._data[k] = {"value": value, "digest": dig if dig else digest(value),
                          "tier": tier if tier in TIER_RANK else "hot",
-                         "ts": ts if ts is not None else time.time()}
+                         "ts": ts if ts is not None else time.time(),
+                         "confidence": conf, "source": str(source),
+                         "hits": int(hits), "expires": expires,
+                         "seq": self._seq}
         self._data.move_to_end(k)
         return {"ok": True, "key": k}
 
@@ -307,6 +546,10 @@ class MemoryStore:
             "capacity": self.capacity,
             "dead_slots": self.capacity - len(self._data),
             "evictions": self.evictions,
+            "expired": self.expired,
+            "policy": self.policy,
+            "chains": len(self._chains),
+            "quarantined": self.quarantined,
             "corruptions": self.corruptions,
             "tiers": tiers,
             "oldest_age_s": round(oldest, 3) if oldest is not None else None,
