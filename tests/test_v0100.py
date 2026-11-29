@@ -183,3 +183,74 @@ def test_docs_site_files_exist_and_are_wired():
     nav = open(os.path.join(root, "mkdocs.yml")).read()
     for page in ("index.md", "tools.md", "phases.md", "limitations.md"):
         assert page in nav
+
+
+# --------------------------------------- semantic trigger fallback (gate fix)
+def test_semantic_trigger_fires_on_paraphrase():
+    from venom.reflex.triggers import Reflex
+    s = MemoryStore()
+    s.remember("language of brazil", "portuguese")
+    r = Reflex(s)
+    ranked = r.triggers("what is the main language spoken in Brazil?")
+    assert ranked and ranked[0].reason == "semantic_hit"
+    assert ranked[0].key == "language of brazil"
+    # the plain n-gram path still outranks it when it fires
+    ranked2 = r.triggers("language of brazil")
+    assert ranked2[0].reason == "memory_hit"
+
+
+def test_semantic_trigger_threshold_blocks_weak_matches():
+    from venom.reflex.triggers import Reflex
+    s = MemoryStore()
+    s.remember("birth year of gauss", "1777")
+    r = Reflex(s, semantic_threshold=0.9)
+    assert r.triggers("who was gauss") == []
+    r2 = Reflex(s, semantic=False)
+    assert r2.triggers("what is the birth year of the mathematician gauss") == []
+
+
+def test_semantic_trigger_injects_value_through_the_injector():
+    from venom.reflex.injector import Injector
+    s = MemoryStore()
+    s.remember("language of brazil", "portuguese")
+    inj = Injector(s)
+    out = inj.maybe_inject("what language do they speak in brazil")
+    assert out["changed"] is True
+    assert "portuguese" in out["injected"]
+    assert out["recalls"][0]["key"] == "language of brazil"
+
+
+def test_semantic_trigger_no_fire_on_empty_store_or_unrelated():
+    from venom.reflex.triggers import Reflex
+    s = MemoryStore()
+    assert Reflex(s).triggers("anything at all") == []
+    s.remember("capital of france", "paris")
+    ranked = Reflex(s).triggers("how many bones are in the adult human body")
+    assert not any(t.reason == "semantic_hit" for t in ranked)
+
+
+def test_best_key_uses_cache_and_stays_live():
+    from venom.memory.semantic import HashingEmbedder, SemanticMemory
+    s = MemoryStore()
+    s.remember("language of brazil", "portuguese")
+    sem = SemanticMemory(s, embedder=HashingEmbedder())
+    first = sem.best_key("main language spoken in brazil", threshold=0.4)
+    assert first["found"] is True and first["key"] == "language of brazil"
+    assert sem._key_cache
+    s.delete("language of brazil")
+    second = sem.best_key("main language spoken in brazil", threshold=0.4)
+    assert second["found"] is False  # cache validated against the live keys
+    assert sem.best_key("", threshold=0.4)["reason"] == "empty_query"
+    assert sem.best_key("x", threshold=1.5)["reason"] == "bad_threshold"
+
+
+def test_neutral_control_stays_silent_under_semantic_trigger():
+    from venom.bench.facts import facts
+    from venom.bench.real_bench import seed_neutral_memory
+    from venom.reflex.injector import Injector
+    fs = facts()[:120]
+    s = MemoryStore(capacity=2048)
+    seed_neutral_memory(s, fs)
+    inj = Injector(s)
+    fired = sum(1 for f in fs if inj.maybe_inject(f["q"])["changed"])
+    assert fired == 0

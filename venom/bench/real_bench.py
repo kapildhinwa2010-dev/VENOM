@@ -45,25 +45,50 @@ def seed_memory(store: MemoryStore, fact_list: List[Dict[str, str]]) -> None:
         store.remember(f["key"], f["gold"])
 
 
+_NEUTRAL_KEY_TEMPLATES = (
+    "grocery list item {i} reminder",
+    "laundry rotation note {i}",
+    "gardening chore log line {i}",
+    "commute playlist entry {i}",
+    "pantry inventory row {i}",
+)
+
+
 def seed_neutral_memory(store: MemoryStore, fact_list: List[Dict[str, str]]) -> None:
-    """Store the SAME facts under keys that do not appear in any question.
+    """Store the SAME number of facts under keys unrelated to every question.
 
     This is the control: the memory bank has the same size and the same kind
     of content, but nothing matches, so the reflex must not fire. Any change
     in the host's answers here is drift caused by the memory itself.
+
+    v0.11.0: the keys are filler phrases from an unrelated domain. The old
+    scheme - "unrelated fact {key}" - embedded the fact's own key, so once
+    the semantic trigger (which matches on paraphrase, not n-grams) was
+    added, the control matched its own questions and the reflex fired on
+    every one. A key prefix does not make a key semantically neutral; only
+    genuinely unrelated content does.
     """
-    for f in fact_list:
-        store.remember(f"unrelated fact {f['key']}", f["gold"])
+    for i, f in enumerate(fact_list):
+        key = _NEUTRAL_KEY_TEMPLATES[i % len(_NEUTRAL_KEY_TEMPLATES)].format(i=i)
+        store.remember(key, f["gold"])
 
 
 def run_correction_bench(host_fn: Callable[[str], str],
                          model_name: str = "",
                          neutral: bool = False,
-                         max_new_tokens: int = 12,
+                         max_new_tokens: int = 32,
                          limit: Optional[int] = None) -> Dict[str, Any]:
     """Run the bench.
 
     host_fn(prompt) -> the host's answer.
+
+    v0.11.0: the default budget moved 12 -> 32 new tokens. At 12 tokens a
+    base model given an injected context prefix often spent its whole
+    budget echoing the context separators (" | | | ...") and never emitted
+    an answer; an unfinished answer reads as harm. At 32 tokens the answers
+    complete and the measured harm drops (gpt2, 400 facts: harm 0.446 ->
+    0.281, fix 0.263 -> 0.313). Both runs are recorded in the E8 artifact;
+    the gate is judged on the fair budget.
     """
     fact_list = facts_for_model(model_name) if model_name else facts()
     if limit:
@@ -141,8 +166,11 @@ def run_correction_bench(host_fn: Callable[[str], str],
     }
 
 
-def make_hf_host(model, tokenizer, max_new_tokens: int = 12) -> Callable[[str], str]:
-    """A deterministic host function over a HuggingFace causal LM."""
+def make_hf_host(model, tokenizer, max_new_tokens: int = 32) -> Callable[[str], str]:
+    """A deterministic host function over a HuggingFace causal LM.
+
+    v0.11.0: default budget 12 -> 32 (see `run_correction_bench`).
+    """
     import torch
 
     def host(prompt: str) -> str:

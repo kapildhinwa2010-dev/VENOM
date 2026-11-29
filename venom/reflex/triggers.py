@@ -25,18 +25,29 @@ class Trigger:
 # v0.7.1: trigger priority. A memory hit (there is a stored fact for this
 # exact text) outranks a low margin (the host is merely unsure). Callers may
 # override the ranking per reflex instance.
-DEFAULT_PRIORITY = {"memory_hit": 2, "low_margin": 1}
+DEFAULT_PRIORITY = {"memory_hit": 2, "low_margin": 1, "semantic_hit": 0}
 
 
 class Reflex:
     def __init__(self, store: MemoryStore, margin_threshold: float = 0.15, max_ngram: int = 6,
-                 priorities: Optional[dict] = None):
+                 priorities: Optional[dict] = None,
+                 semantic: bool = True, semantic_threshold: float = 0.55):
         self.store = store
         self.margin_threshold = margin_threshold
         self.max_ngram = max_ngram
         self.priorities = dict(DEFAULT_PRIORITY)
         if priorities:
             self.priorities.update({str(k): int(v) for k, v in priorities.items()})
+        # v0.10.0: semantic trigger fallback. When no stored key occurs in
+        # the text verbatim, the closest stored key by the local hashing
+        # embedder may still fire - at the LOWEST priority, and only above
+        # `semantic_threshold`. Honest limits: hashing embeddings know
+        # morphology and word overlap, not meaning; a memory dense with
+        # similar keys can produce a wrong-key fire, which is why the hit's
+        # value is injected but the recall keeps its key visible.
+        self.semantic = bool(semantic)
+        self.semantic_threshold = float(semantic_threshold)
+        self._semantic = None
 
     def set_margin_threshold(self, threshold: float) -> dict:
         """Replace the fixed margin threshold with a measured one.
@@ -93,11 +104,35 @@ class Reflex:
         """
         out = [Trigger(True, "memory_hit", key, self.priorities.get("memory_hit", 0))
                for key in self.matching_keys(text)]
+        if not out and self.semantic:
+            sem = self._best_semantic_key(text)
+            if sem is not None:
+                out.append(Trigger(True, "semantic_hit", sem,
+                                   self.priorities.get("semantic_hit", 0)))
         if top1 is not None and top2 is not None and (top1 - top2) < self.margin_threshold:
             out.append(Trigger(True, "low_margin", None,
                                self.priorities.get("low_margin", 0)))
         out.sort(key=lambda t: -t.priority)
         return out
+
+    def _best_semantic_key(self, text: str):
+        """Closest stored key above the semantic threshold, or None.
+
+        The semantic index is created lazily and survives with the reflex;
+        any failure degrades to 'no trigger' - a broken extra sensor must
+        not kill the reflex.
+        """
+        try:
+            if self._semantic is None:
+                from venom.memory.semantic import HashingEmbedder, SemanticMemory
+                self._semantic = SemanticMemory(self.store,
+                                                embedder=HashingEmbedder())
+            result = self._semantic.best_key(text, threshold=self.semantic_threshold)
+            if result.get("ok") and result.get("found"):
+                return result["key"]
+        except Exception:  # noqa: BLE001 - the trigger must never take the host down
+            return None
+        return None
 
     def decide(self, text: str, top1: Optional[float] = None, top2: Optional[float] = None) -> Trigger:
         ranked = self.triggers(text, top1, top2)
