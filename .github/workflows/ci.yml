@@ -25,6 +25,9 @@ jobs:
   # must actually run in CI. `pip install -e ".[dev]"` has no torch, so
   # `pytest.importorskip("torch")` used to skip the whole file - meaning the
   # only automated test of the central claim never executed.
+  # v0.6.2: venom.core.discovery imports torch at module level, so the
+  # universal discovery/attach tests need torch too - they run HERE rather
+  # than erroring the no-torch job at collection.
   trust-contract:
     runs-on: ubuntu-latest
     steps:
@@ -37,4 +40,4 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev,torch]"
       - name: Trust contract tests
-        run: pytest -q tests/test_bus_torch.py -v
+        run: pytest -q tests/test_bus_torch.py tests/test_universal.py -v

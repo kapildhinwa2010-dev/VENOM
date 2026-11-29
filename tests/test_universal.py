@@ -13,15 +13,19 @@ import urllib.request
 
 import pytest
 
-from venom.core.discovery import (
+# venom.core.discovery imports torch at module level, so this whole file
+# needs it present - skip (instead of a collection error) when it is not.
+torch = pytest.importorskip("torch")
+
+from venom.core.discovery import (  # noqa: E402
     discover_blocks,
     discover_final_norm,
     discover_output_head,
     fingerprint_universal,
 )
-from venom.core.runtime import VenomConfig, VenomRuntime
-from venom.shell.attach import attach, fingerprint
-from venom.shell.proxy import VenomProxy, payload_path
+from venom.core.runtime import VenomConfig, VenomRuntime  # noqa: E402
+from venom.shell.attach import attach, fingerprint  # noqa: E402
+from venom.shell.proxy import VenomProxy, payload_path  # noqa: E402
 
 
 # ------------------------------------------------------- discovery (torch-free stubs)

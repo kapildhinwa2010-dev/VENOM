@@ -155,7 +155,7 @@ their own topic.
 
 ---
 
-_Snapshot: 131 repositories on the account, 20 consumed by VENOM, 111 archived._
+_Snapshot: 131 repositories on the account, 22 consumed by VENOM, 109 archived._
 
 Regenerate with:
 
