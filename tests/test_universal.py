@@ -175,7 +175,7 @@ def test_runtime_note_answer_rearms_the_budget():
 
 def test_runtime_tool_defs_are_mcp_shaped():
     tools = VenomRuntime.tool_defs()
-    assert len(tools) == 22
+    assert len(tools) == 27
     for t in tools:
         assert t["name"].startswith("venom.")
         assert "inputSchema" in t

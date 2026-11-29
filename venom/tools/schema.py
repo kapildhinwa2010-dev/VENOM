@@ -55,6 +55,28 @@ P0_TOOLS = [
           "last decision - triggers that fired (ranked), recalls, whether and "
           "why the prompt was rewritten - plus running injection stats. "
           "Read-only.", {}),
+    _tool("venom.export",
+          "Dump the full memory (keys, values, digests, metadata, chains) as "
+          "a JSON-ready dict. The digests travel with the facts, so a "
+          "re-import restores tamper-detection too.", {}),
+    _tool("venom.import",
+          "Bulk-import memory records (as produced by venom.export). Each "
+          "record is validated individually and failures are reported, not "
+          "silently skipped.",
+          {"records": {"type": "array", "items": {"type": "object"}},
+           "on_conflict": {"type": "string", "enum": ["skip", "overwrite"],
+                           "default": "skip"}},
+          ["records"]),
+    _tool("venom.config",
+          "The layer's current configuration, read-only. Tuning is a config-" 
+          "file or constructor concern, not a tool call a host can slip in.", {}),
+    _tool("venom.stats",
+          "Usage analytics: answers, injections, tool calls, budget events, "
+          "uptime. Measured counters only - nothing inferred.", {}),
+    _tool("venom.logs",
+          "The injector's recent interventions (rewrites AND no-ops), oldest "
+          "first. Session scope: what happened in other processes is not here.",
+          {"limit": {"type": "integer", "default": 20}}),
     _tool("venom.compare",
           "Check two candidate answers against stored memory, side by side. "
           "Each answer is verified independently (verified / contradicted / "
@@ -175,7 +197,8 @@ TIER2_TOOLS = [
     t for t in ALL_TOOLS
     if t["name"] in ("venom.recall", "venom.remember", "venom.time_now",
                      "venom.verify", "venom.forget", "venom.snapshot",
-                     "venom.restore", "venom.report")
+                     "venom.restore", "venom.report", "venom.export",
+                     "venom.import")
 ]
 
 LATER_TOOLS = [

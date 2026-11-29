@@ -41,6 +41,25 @@ v0.7.1 additions (all native, same honesty contract):
                      is loaded) instead of trusting half of it. This is
                      DETECTION, not error correction - no ECC code is
                      implemented, and claiming otherwise would be a lie.
+
+v0.8.0 additions (all native, same honesty contract):
+
+  * audit trail    - an in-memory, append-only log of every write operation
+                     (remember / delete / link / restore). Session-scope only:
+                     it is NOT persisted, so "who wrote what" is answered for
+                     this process, not for the file's history.
+  * export/import  - bulk JSON export and validated JSONL-record import with
+                     an explicit on-conflict policy. Semantic dedup is NOT
+                     performed - equality is by value digest.
+  * deduplicate    - merges entries whose VALUES are exactly equal (same
+                     digest); the first-inserted survives and the losers'
+                     keys are returned. It cannot and does not claim the
+                     merged keys were synonyms.
+  * validate()     - a structural integrity report: entry shape, digests,
+                     tier and confidence ranges, chain endpoints.
+  * gc()           - removes only OBJECTIVE garbage: expired entries and
+                     chain links whose endpoints no longer exist. Nothing
+                     is judged important or unimportant.
 """
 from __future__ import annotations
 
@@ -149,6 +168,8 @@ class MemoryStore:
         self.expired = 0
         self.quarantined = False
         self.corruptions = 0
+        # v0.8.0: append-only audit trail (session scope - NOT persisted).
+        self.audit: List[dict] = []
         # v0.3.1: optional on-disk persistence. The `persistent` flag in the
         # venom.remember tool schema used to be accepted and then ignored.
         self.persist_path = persist_path
@@ -196,6 +217,7 @@ class MemoryStore:
                          "confidence": conf, "source": str(source),
                          "hits": 0, "expires": expires, "seq": self._seq}
         self._evict_to_capacity()
+        self._audit("remember", k)
         if self.persist_path:
             self._persist()
         return {"ok": True, "key": k, "digest": digest(value), "tier": tier,
@@ -318,9 +340,26 @@ class MemoryStore:
         if b not in self._data:
             return {"ok": False, "error": "key_not_stored", "key": b}
         self._chains[a] = b
+        self._audit("link", f"{a}->{b}")
         if self.persist_path:
             self._persist()
         return {"ok": True, "from": a, "to": b}
+
+    def _audit(self, op: str, key: str) -> None:
+        self.audit.append({"ts": round(time.time(), 3), "op": op,
+                           "key": key, "session": self.session_id})
+
+    def audit_trail(self, limit: int = 20) -> dict:
+        """The last `limit` write operations, oldest first.
+
+        Session scope: records before the process started do not exist here.
+        For the on-disk history, compare the persisted digests - the file
+        itself is the only durable record.
+        """
+        limit = max(int(limit), 0)
+        return {"ok": True, "events": self.audit[-limit:],
+                "total": len(self.audit),
+                "scope": "this session (in-memory, not persisted)"}
 
     def chain(self, key: str, max_hops: int = 5) -> dict:
         """Walk the stored chain from `key`, returning each hop's fact.
@@ -396,9 +435,143 @@ class MemoryStore:
         if k not in self._data:
             return {"ok": False, "error": "not_found", "key": k}
         del self._data[k]
+        self._audit("delete", k)
         if self.persist_path:
             self._persist()
         return {"ok": True, "key": k, "forgotten": True}
+
+    # ------------------------------------------------- bulk + maintenance
+    def export(self) -> dict:
+        """The full store as a plain dict (JSON-ready, no live objects)."""
+        return {
+            "version": 3,
+            "session_id": self.session_id,
+            "namespace": self.namespace,
+            "memory": [
+                {"key": k, "value": v["value"], "digest": v["digest"],
+                 "tier": v.get("tier", "hot"), "ts": v.get("ts"),
+                 "confidence": v.get("confidence", 1.0),
+                 "source": v.get("source", "host"),
+                 "expires": v.get("expires")}
+                for k, v in self._data.items()
+            ],
+            "chains": dict(self._chains),
+        }
+
+    def import_entries(self, records, on_conflict: str = "skip") -> dict:
+        """Bulk import of exported records, validated one by one.
+
+        Every record is imported through `restore`, which keeps any supplied
+        digest - an import is a RESTORE of a previous state, not a re-assert.
+        A record missing key or value is rejected and REPORTED, not skipped
+        silently. `on_conflict` is explicit: skip (default) or overwrite.
+        """
+        if on_conflict not in ("skip", "overwrite"):
+            return {"ok": False, "error": "bad_on_conflict",
+                    "allowed": ["skip", "overwrite"]}
+        imported, skipped, rejected = 0, 0, []
+        for i, rec in enumerate(records or []):
+            if not isinstance(rec, dict) or not rec.get("key") \
+                    or not isinstance(rec.get("value"), str):
+                rejected.append({"index": i, "reason": "malformed_record"})
+                continue
+            k = self._k(str(rec["key"]))
+            if k in self._data and on_conflict == "skip":
+                skipped += 1
+                continue
+            self.restore(str(rec["key"]), rec["value"], rec.get("digest"),
+                         tier=rec.get("tier", "hot"), ts=rec.get("ts"),
+                         confidence=rec.get("confidence", 1.0),
+                         source=rec.get("source", "import"),
+                         expires=rec.get("expires"))
+            self._audit("import", k)
+            imported += 1
+        if imported and self.persist_path:
+            self._persist()
+        return {"ok": True, "imported": imported, "skipped": skipped,
+                "rejected": rejected}
+
+    def deduplicate(self) -> dict:
+        """Merge entries with EXACTLY equal values (same digest).
+
+        The first-inserted duplicate survives; the losers' keys are returned
+        as `merged` (removed_key -> kept_key). Nothing claims the merged keys
+        were synonyms - only that their values were byte-identical. Chain
+        links pointing at a removed key are left for gc() to report.
+        """
+        by_digest: dict = {}
+        removed: List[dict] = []
+        for k, rec in list(self._data.items()):
+            d = rec["digest"]
+            if d in by_digest:
+                kept = by_digest[d]
+                removed.append({"removed": k, "kept": kept,
+                                "value": rec["value"]})
+                del self._data[k]
+                self._chains.pop(k, None)
+                self._audit("dedup", f"{k}->{kept}")
+            else:
+                by_digest[d] = k
+        if removed and self.persist_path:
+            self._persist()
+        return {"ok": True, "merged": removed,
+                "n_merged": len(removed), "slots": len(self._data)}
+
+    def validate(self) -> dict:
+        """Structural integrity report. Read-only.
+
+        Checks: entry shape (value/digest/tier/confidence present and in
+        range), per-entry digest match, and chain endpoints that exist.
+        Each problem is reported individually - a store with problems is
+        reported, not silently "fixed".
+        """
+        problems: List[dict] = []
+        checked = 0
+        for k, rec in self._data.items():
+            checked += 1
+            if "value" not in rec or "digest" not in rec:
+                problems.append({"key": k, "problem": "missing_fields"})
+                continue
+            if digest(rec["value"]) != rec["digest"]:
+                problems.append({"key": k, "problem": "digest_mismatch"})
+            if rec.get("tier", "hot") not in TIER_RANK:
+                problems.append({"key": k, "problem": "bad_tier"})
+            conf = rec.get("confidence", 1.0)
+            if not isinstance(conf, (int, float)) or not 0.0 <= conf <= 1.0:
+                problems.append({"key": k, "problem": "bad_confidence"})
+        for a, b in self._chains.items():
+            for endpoint in (a, b):
+                if endpoint not in self._data:
+                    problems.append({"chain": f"{a}->{b}",
+                                     "problem": "dangling_link",
+                                     "key": endpoint})
+        return {"ok": True, "checked": checked,
+                "problems": problems, "n_problems": len(problems)}
+
+    def gc(self) -> dict:
+        """Remove OBJECTIVE garbage only: expired entries and dangling links.
+
+        Nothing is judged important or unimportant - "cold but unexpired" is
+        kept, because only the caller knows what its traffic needs.
+        """
+        now = time.time()
+        removed_expired = 0
+        for k, rec in list(self._data.items()):
+            exp = rec.get("expires")
+            if exp is not None and exp <= now:
+                del self._data[k]
+                self._chains.pop(k, None)
+                self.expired += 1
+                removed_expired += 1
+        dangling = [a for a, b in self._chains.items()
+                    if a not in self._data or b not in self._data]
+        for a in dangling:
+            del self._chains[a]
+        if (removed_expired or dangling) and self.persist_path:
+            self._persist()
+        return {"ok": True, "expired_removed": removed_expired,
+                "dangling_links_removed": len(dangling),
+                "slots": len(self._data), "chains": len(self._chains)}
 
     def _persist(self) -> None:
         """Write the store to disk atomically.
